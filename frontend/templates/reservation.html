@@ -16,9 +16,7 @@
 
   <div class="row g-4 mt-2">
 
-    <!-- =========================================================
-         BOOKING FORM
-         ========================================================= -->
+    <!-- Booking form -->
     <div class="col-lg-7">
 
       <form method="post"
@@ -31,37 +29,39 @@
 
           <!-- Date -->
           <div class="col-md-4">
-            <label class="form-label">Date</label>
+            <label class="form-label" for="bookingDate">Date</label>
 
             <input type="date"
                    class="form-control"
                    name="date"
+                   id="bookingDate"
+                   min="{{ today }}"
                    required>
           </div>
 
           <!-- Party Size -->
           <div class="col-md-4">
-            <label class="form-label">Party Size</label>
+            <label class="form-label" for="partySize">Party Size</label>
 
-            <select class="form-select" name="party_size">
-              <option value="2">2 people</option>
-              <option value="4">4 people</option>
-              <option value="6">6 people</option>
-              <option value="8">8+ people</option>
+            <select class="form-select" name="party_size" id="partySize">
+              {% for size in party_sizes %}
+                <option value="{{ size }}">{{ size }}{% if forloop.last %}+{% endif %} people</option>
+              {% endfor %}
             </select>
           </div>
 
           <!-- Table -->
           <div class="col-md-4">
-            <label class="form-label">Table</label>
+            <label class="form-label" for="tableSelect">Table</label>
 
             <select class="form-select"
                     name="table_id"
+                    id="tableSelect"
                     required>
 
               {% for t in tables %}
 
-                <option value="{{ t.id }}">
+                <option value="{{ t.id }}" data-capacity="{{ t.capacity }}">
                   {{ t.label }} (seats {{ t.capacity }})
                 </option>
 
@@ -78,6 +78,14 @@
 
         </div>
 
+        <p class="small d-none"
+           id="noTableNote"
+           role="alert"
+           style="color:var(--brick);">
+          No single table is big enough for this party size.
+          Please choose a smaller party or call us.
+        </p>
+
 
         <!-- Time Slots -->
         <label class="form-label">
@@ -91,10 +99,6 @@
         <input type="hidden"
                name="slot_start"
                id="slotStartInput">
-
-        <input type="hidden"
-               name="slot_end"
-               id="slotEndInput">
 
         <p class="slot-note mt-3">
           🟩 Available time slots — pick one to continue
@@ -115,14 +119,10 @@
     </div>
 
 
-    <!-- =========================================================
-         RIGHT SIDE
-         ========================================================= -->
+    <!-- Right side -->
     <div class="col-lg-5">
 
-      <!-- =======================================================
-           MY RECENT BOOKINGS
-           ======================================================= -->
+      <!-- My recent bookings -->
 
       {% if my_reservations %}
 
@@ -199,9 +199,7 @@
               </p>
 
 
-              <!-- =================================================
-                   CUSTOMER CANCEL RESERVATION
-                   ================================================= -->
+              <!-- Customer cancel reservation -->
 
               {% if r.status == 'pending' or r.status == 'confirmed' %}
 
@@ -232,9 +230,7 @@
       {% endif %}
 
 
-      <!-- =======================================================
-           NEED TO KNOW
-           ======================================================= -->
+      <!-- Need to know -->
 
       <div class="p-4"
            style="
@@ -279,56 +275,15 @@
 
 {% block extra_js %}
 
+{{ slots|json_script:"slotData" }}
+
 <script>
 
-// ================================================================
-// DEMO TIME SLOT OPTIONS
-// ================================================================
-
-const slots = [
-
-  {
-    label: "12:00 - 2:00 PM",
-    start: "12:00",
-    end: "14:00"
-  },
-
-  {
-    label: "2:00 - 4:00 PM",
-    start: "14:00",
-    end: "16:00"
-  },
-
-  {
-    label: "4:00 - 6:00 PM",
-    start: "16:00",
-    end: "18:00"
-  },
-
-  {
-    label: "6:00 - 8:00 PM",
-    start: "18:00",
-    end: "20:00"
-  },
-
-  {
-    label: "8:00 - 10:00 PM",
-    start: "20:00",
-    end: "22:00"
-  },
-
-  {
-    label: "10:00 - 11:00 PM",
-    start: "22:00",
-    end: "23:00"
-  }
-
-];
+// Time slots come from BOOKING_SLOTS in settings.py
+const slots = JSON.parse(document.getElementById("slotData").textContent);
 
 
-// ================================================================
-// CREATE TIME SLOT BUTTONS
-// ================================================================
+// Create time slot buttons
 
 const grid = document.getElementById("slotGrid");
 
@@ -363,8 +318,6 @@ slots.forEach((s) => {
     // Store selected time
     document.getElementById("slotStartInput").value = s.start;
 
-    document.getElementById("slotEndInput").value = s.end;
-
   };
 
 
@@ -375,9 +328,43 @@ slots.forEach((s) => {
 });
 
 
-// ================================================================
-// BOOKING FORM VALIDATION
-// ================================================================
+// Only offer tables that are big enough for the party
+
+const partySelect = document.getElementById("partySize");
+
+const tableSelect = document.getElementById("tableSelect");
+
+function updateTables() {
+
+  const people = Number(partySelect.value);
+
+  const options = [...tableSelect.querySelectorAll("option[data-capacity]")];
+
+  options.forEach((o) => {
+    o.disabled = Number(o.dataset.capacity) < people;
+  });
+
+  const firstFit = options.find((o) => !o.disabled);
+
+  const current = tableSelect.selectedOptions[0];
+
+  // Keep the customer's choice if it still fits
+  if (!current || current.disabled) {
+    tableSelect.value = firstFit ? firstFit.value : "";
+  }
+
+  document
+    .getElementById("noTableNote")
+    .classList.toggle("d-none", options.length === 0 || Boolean(firstFit));
+
+}
+
+partySelect.addEventListener("change", updateTables);
+
+updateTables();
+
+
+// Booking form validation
 
 document
   .getElementById("bookingForm")

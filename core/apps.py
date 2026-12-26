@@ -23,11 +23,18 @@ class CoreConfig(AppConfig):
             # Wait a moment for the app registry / DB connections to settle.
             time.sleep(5)
             from django.core.management import call_command
+            from django.db import close_old_connections
             while True:
+                # A fresh database connection each time, so a MySQL restart
+                # in XAMPP doesn't break the checker until runserver restarts
+                close_old_connections()
                 try:
-                    call_command('check_reservations')
+                    # verbosity=0: print only when something happens
+                    call_command('check_reservations', verbosity=0)
                 except Exception as e:
                     print(f"[check_reservations scheduler] error: {e}")
+                finally:
+                    close_old_connections()
                 time.sleep(60)  # run every 1 minute
 
         thread = threading.Thread(target=_loop, daemon=True)

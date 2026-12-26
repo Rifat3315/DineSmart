@@ -1,161 +1,270 @@
-{% extends "base.html" %}
-{% block title %}DineSmart — Admin Dashboard{% endblock %}
+{% load static dinesmart_admin %}
+{% dashboard_data user as d %}
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DineSmart — Staff Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{% static 'css/admin.css' %}">
+<link rel="stylesheet" href="{% static 'css/staff.css' %}">
+</head>
+<body class="ds-dashboard">
 
-{% block content %}
-<section class="container py-5">
-  <div class="d-flex justify-content-between align-items-center flex-wrap mb-4">
-    <div>
-      <span class="section-eyebrow">Admin Dashboard</span>
-      <h2 class="mb-0">Welcome, {{ user.first_name|default:user.username }}</h2>
+<header class="st-header">
+  <a class="st-brand" href="{% url 'staff_dashboard' %}">
+    <img src="{% static 'img/dinesmart-logo-icon.png' %}" alt="" width="44" height="44">
+    DineSmart Staff
+  </a>
+  <nav aria-label="Account">
+    <a href="{% url 'home' %}">View site</a>
+    {% if perms.core %}<a href="{% url 'admin:index' %}">Admin panel</a>{% endif %}
+    <a href="{% url 'logout' %}">Logout</a>
+  </nav>
+</header>
+
+<div class="st-shell">
+
+  <nav class="st-side" aria-label="Dashboard sections">
+    <a href="#overview">Overview</a>
+    <a href="#orders">New orders{% if pending_orders %}<b>{{ pending_orders|length }}</b>{% endif %}</a>
+    <a href="#kitchen">Kitchen{% if active_orders %}<b>{{ active_orders|length }}</b>{% endif %}</a>
+    <a href="#bookings">Table bookings{% if pending_reservations %}<b>{{ pending_reservations|length }}</b>{% endif %}</a>
+    <a href="#events">Events{% if event_requests %}<b>{{ event_requests|length }}</b>{% endif %}</a>
+    <a href="#menu">Menu items</a>
+  </nav>
+
+  <main id="content">
+
+    {% if messages %}
+    <div class="st-messages" role="status">
+      {% for message in messages %}<div class="st-message st-{{ message.tags }}">{{ message }}</div>{% endfor %}
     </div>
-    <a href="{% url 'logout' %}" class="btn-outline-ink">Logout</a>
-  </div>
+    {% endif %}
 
-  <!-- ===================== ORDERS ===================== -->
-  <h4 class="mb-3">🧾 Pending Orders <span class="badge" style="background:var(--brick);">{{ pending_orders|length }}</span></h4>
-  <div class="row g-3 mb-5">
-    {% for order in pending_orders %}
-      <div class="col-md-6 col-lg-4">
-        <div class="ticket-edge p-3" style="border:1px solid var(--line);border-radius:10px;">
-          <div class="d-flex justify-content-between mb-2">
-            <strong>Order #DS-{{ order.id }}</strong>
-            <span class="small" style="color:var(--ink-soft);">{{ order.created_at|timesince }} ago</span>
+    <!-- ===================== OVERVIEW ===================== -->
+    <section id="overview">
+      <div class="ds-top">
+        <div>
+          <h1>Welcome, {{ user.first_name|default:user.username }}</h1>
+          <p>{{ today|date:"l, j F Y" }}</p>
+        </div>
+        {% if perms.core.add_menuitem %}<a class="ds-btn ds-btn-main" href="{% url 'admin_menu_add' %}">Add menu item</a>{% endif %}
+      </div>
+
+      <div class="ds-stats">
+        {% if perms.core.view_order %}
+        <div class="ds-card ds-stat">
+          <span>Sales today</span>
+          <strong>Tk {{ d.today_sales|floatformat:"0g" }}</strong>
+          <small>Yesterday: Tk {{ d.yesterday_sales|floatformat:"0g" }}</small>
+        </div>
+        {% endif %}
+        <a class="ds-card ds-stat{% if pending_orders %} ds-attention{% endif %}" href="#orders">
+          <span>New orders</span>
+          <strong>{{ pending_orders|length }}</strong>
+          <small>Waiting for your answer</small>
+        </a>
+        <a class="ds-card ds-stat" href="#kitchen">
+          <span>In the kitchen</span>
+          <strong>{{ active_orders|length }}</strong>
+          <small>Not delivered yet</small>
+        </a>
+        <a class="ds-card ds-stat{% if pending_reservations %} ds-attention{% endif %}" href="#bookings">
+          <span>Booking requests</span>
+          <strong>{{ pending_reservations|length }}</strong>
+          <small>Tables to confirm</small>
+        </a>
+        <a class="ds-card ds-stat{% if event_requests %} ds-attention{% endif %}" href="#events">
+          <span>Event requests</span>
+          <strong>{{ event_requests|length }}</strong>
+          <small>Not confirmed yet</small>
+        </a>
+      </div>
+
+      {% if perms.core.view_order %}
+      <div class="ds-grid">
+        {% include "includes/sales_chart.html" %}
+        {% include "includes/best_sellers.html" %}
+      </div>
+      {% endif %}
+    </section>
+
+    <!-- ===================== NEW ORDERS ===================== -->
+    <section id="orders">
+      <h2 class="st-title">New orders</h2>
+      {% if pending_orders %}
+      <div class="st-orders">
+        {% for order in pending_orders %}{% include "includes/staff_order.html" with section="orders" %}{% endfor %}
+      </div>
+      {% else %}<p class="ds-card ds-empty">No new orders right now.</p>{% endif %}
+    </section>
+
+    <!-- ===================== KITCHEN ===================== -->
+    <section id="kitchen">
+      <h2 class="st-title">Kitchen</h2>
+      <div class="st-board">
+        {% for title, orders in kitchen %}
+        <div class="st-column">
+          <h3>{{ title }}<span>{{ orders|length }}</span></h3>
+          {% for order in orders %}{% include "includes/staff_order.html" with section="kitchen" %}{% empty %}<p class="ds-empty">Nothing here.</p>{% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <!-- ===================== TABLE BOOKINGS ===================== -->
+    <section id="bookings">
+      <h2 class="st-title">Table bookings</h2>
+      <div class="st-two">
+        <div class="ds-card">
+          <header><h2>Requests</h2></header>
+          {% for r in pending_reservations %}
+          <div class="st-booking">
+            <div>
+              <strong>{{ r.table.label }}</strong>, {{ r.party_size }} people
+              <small>{{ r.date|date:"D, j M" }}, {{ r.slot_start|time:"g:i A" }} – {{ r.slot_end|time:"g:i A" }}</small>
+              <small>{{ r.customer.first_name|default:r.customer.username }}</small>
+            </div>
+            <div class="st-buttons">
+              <form method="post" action="{% url 'staff_update_reservation' r.id 'confirmed' %}#bookings">{% csrf_token %}<button class="st-btn st-go">✔ Confirm</button></form>
+              <form method="post" action="{% url 'staff_update_reservation' r.id 'cancelled' %}#bookings">{% csrf_token %}<button class="st-btn">✕ Reject</button></form>
+            </div>
           </div>
-          <p class="small mb-1" style="color:var(--ink-soft);">{{ order.customer.first_name|default:order.customer.username }} &middot; {{ order.get_payment_method_display }}</p>
-          <ul class="small ps-3 mb-2">
-            {% for line in order.items.all %}
-              <li>{{ line.menu_item.name }} x{{ line.quantity }}</li>
+          {% empty %}<p class="ds-empty">No booking requests.</p>{% endfor %}
+
+          {% if missed_reservations %}
+          <details>
+            <summary>{{ missed_reservations|length }} old request{{ missed_reservations|length|pluralize }}, date already passed</summary>
+            {% for r in missed_reservations %}
+            <div class="st-booking">
+              <div>
+                <strong>{{ r.table.label }}</strong>, {{ r.party_size }} people
+                <small>{{ r.date|date:"D, j M Y" }}, {{ r.slot_start|time:"g:i A" }}</small>
+                <small>{{ r.customer.first_name|default:r.customer.username }}</small>
+              </div>
+              <div class="st-buttons">
+                <form method="post" action="{% url 'staff_update_reservation' r.id 'cancelled' %}#bookings">{% csrf_token %}<button class="st-btn">✕ Reject</button></form>
+              </div>
+            </div>
             {% endfor %}
-          </ul>
-          <p class="fw-bold mb-3">Tk {{ order.total|floatformat:0 }}</p>
-          <div class="d-flex gap-2">
-            <form method="post" action="{% url 'staff_update_order' order.id 'preparing' %}" class="flex-fill">
-              {% csrf_token %}
-              <button type="submit" class="btn btn-sm w-100" style="background:var(--leaf);color:#fff;border:none;">✔ Accept</button>
-            </form>
-            <form method="post" action="{% url 'staff_update_order' order.id 'cancelled' %}" class="flex-fill">
-              {% csrf_token %}
-              <button type="submit" class="btn btn-sm btn-outline-ink w-100">✕ Reject</button>
-            </form>
+          </details>
+          {% endif %}
+        </div>
+
+        <div class="ds-card">
+          <header><h2>Confirmed, coming up</h2></header>
+          {% for r in upcoming_reservations %}
+          <div class="st-booking">
+            <div>
+              <strong>{{ r.table.label }}</strong>, {{ r.party_size }} people
+              <small>{{ r.date|date:"D, j M" }}, {{ r.slot_start|time:"g:i A" }} – {{ r.slot_end|time:"g:i A" }}</small>
+              <small>{{ r.customer.first_name|default:r.customer.username }}</small>
+            </div>
           </div>
+          {% empty %}<p class="ds-empty">No upcoming confirmed bookings.</p>{% endfor %}
         </div>
       </div>
-    {% empty %}
-      <p style="color:var(--ink-soft);">No pending orders right now.</p>
-    {% endfor %}
-  </div>
+    </section>
 
-  <h4 class="mb-3">👨‍🍳 In Progress</h4>
-  <div class="row g-3 mb-5">
-    {% for order in active_orders %}
-      <div class="col-md-6 col-lg-4">
-        <div class="p-3" style="border:1px solid var(--line);border-radius:10px;">
-          <div class="d-flex justify-content-between mb-2">
-            <strong>Order #DS-{{ order.id }}</strong>
-            <span class="badge" style="background:var(--turmeric);color:var(--ink);">{{ order.get_status_display }}</span>
-          </div>
-          <p class="small mb-2" style="color:var(--ink-soft);">{{ order.customer.first_name|default:order.customer.username }} &middot; Tk {{ order.total|floatformat:0 }}</p>
-          <div class="d-flex gap-2">
-            {% if order.status == 'preparing' %}
-              <form method="post" action="{% url 'staff_update_order' order.id 'ready' %}" class="flex-fill">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-sm btn-brick w-100">Mark Ready</button>
-              </form>
-            {% elif order.status == 'ready' %}
-              <form method="post" action="{% url 'staff_update_order' order.id 'delivered' %}" class="flex-fill">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-sm w-100" style="background:var(--leaf);color:#fff;border:none;">Mark Delivered</button>
-              </form>
-            {% endif %}
-          </div>
+    <!-- ===================== EVENTS ===================== -->
+    <section id="events">
+      <h2 class="st-title">Events</h2>
+      <div class="st-two">
+        <div class="ds-card">
+          <header><h2>Requests</h2></header>
+          {% for e in event_requests %}{% include "includes/staff_event.html" %}{% empty %}<p class="ds-empty">No event requests.</p>{% endfor %}
+        </div>
+        <div class="ds-card">
+          <header><h2>Confirmed, coming up</h2></header>
+          {% for e in confirmed_events %}{% include "includes/staff_event.html" %}{% empty %}<p class="ds-empty">No confirmed events.</p>{% endfor %}
         </div>
       </div>
-    {% empty %}
-      <p style="color:var(--ink-soft);">Nothing in the kitchen right now.</p>
-    {% endfor %}
-  </div>
+    </section>
 
-  <!-- ===================== RESERVATIONS ===================== -->
-  <h4 class="mb-3">📅 Pending Table Bookings <span class="badge" style="background:var(--brick);">{{ pending_reservations|length }}</span></h4>
-  <div class="row g-3 mb-5">
-    {% for r in pending_reservations %}
-      <div class="col-md-6 col-lg-4">
-        <div class="ticket-edge p-3" style="border:1px solid var(--line);border-radius:10px;">
-          <strong>{{ r.table.label }}</strong>
-          <p class="small mb-1" style="color:var(--ink-soft);">{{ r.customer.first_name|default:r.customer.username }} &middot; {{ r.party_size }} people</p>
-          <p class="small mb-3">{{ r.date }} &middot; {{ r.slot_start|time:"g:i A" }} – {{ r.slot_end|time:"g:i A" }}</p>
-          <div class="d-flex gap-2">
-            <form method="post" action="{% url 'staff_update_reservation' r.id 'confirmed' %}" class="flex-fill">
-              {% csrf_token %}
-              <button type="submit" class="btn btn-sm w-100" style="background:var(--leaf);color:#fff;border:none;">✔ Confirm</button>
-            </form>
-            <form method="post" action="{% url 'staff_update_reservation' r.id 'cancelled' %}" class="flex-fill">
-              {% csrf_token %}
-              <button type="submit" class="btn btn-sm btn-outline-ink w-100">✕ Reject</button>
-            </form>
-          </div>
-        </div>
+    <!-- ===================== MENU ===================== -->
+    <section id="menu">
+      <div class="st-row st-title">
+        <h2>Menu items</h2>
+        <input type="search" id="menuSearch" placeholder="Search by name or category" aria-label="Search menu items">
       </div>
-    {% empty %}
-      <p style="color:var(--ink-soft);">No pending booking requests.</p>
-    {% endfor %}
-  </div>
+      <div class="ds-card">
+        <div class="ds-scroll">
+          <table>
+            <thead><tr><th>Dish</th><th>Category</th><th>Status</th><th class="ds-num">Price</th><th class="ds-num">Actions</th></tr></thead>
+            <tbody id="menuRows">
+              {% for m in menu_items %}
+              <tr data-text="{{ m.name|lower }} {{ m.category.name|lower }}">
+                <td><div class="st-dish"><img src="{{ m.display_image }}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><span>{{ m.name }}{% if m.is_featured %}<small class="st-muted" style="display:block;">★ Popular pick</small>{% endif %}</span></div></td>
+                <td>{{ m.category.name }}</td>
+                <td><span class="ds-status{% if m.is_available %} ds-ready{% endif %}">{% if m.is_available %}Available{% else %}Sold out{% endif %}</span></td>
+                <td class="ds-num">Tk {{ m.price|floatformat:"0g" }}</td>
+                <td class="ds-num">
+                  <div class="st-actions">
+                    <form method="post" action="{% url 'staff_menu_availability' m.id %}#menu">{% csrf_token %}<button class="st-btn" name="available" value="{% if m.is_available %}0{% else %}1{% endif %}">{% if m.is_available %}Mark sold out{% else %}Make available{% endif %}</button></form>
+                    {% if perms.core.change_menuitem %}<a class="st-btn" href="{% url 'admin_menu_edit' m.id %}">Edit</a>{% endif %}
+                    {% if perms.core.delete_menuitem %}<form method="post" action="{% url 'admin_menu_delete' m.id %}#menu" onsubmit="return confirm('Delete {{ m.name|escapejs }}?');">{% csrf_token %}<button class="st-btn st-danger">Delete</button></form>{% endif %}
+                  </div>
+                </td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="5">No menu items yet.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="ds-empty" id="menuEmpty" hidden>No dish matches your search.</p>
+        <nav class="st-pages" id="menuPages" aria-label="Menu pages"></nav>
+      </div>
+    </section>
 
-  <h4 class="mb-3">✅ Upcoming Confirmed Bookings</h4>
-  <div class="table-responsive">
-    <table class="table small">
-      <thead><tr><th>Table</th><th>Customer</th><th>Date</th><th>Time</th><th>Party</th></tr></thead>
-      <tbody>
-        {% for r in upcoming_reservations %}
-          <tr>
-            <td>{{ r.table.label }}</td>
-            <td>{{ r.customer.first_name|default:r.customer.username }}</td>
-            <td>{{ r.date }}</td>
-            <td>{{ r.slot_start|time:"g:i A" }}</td>
-            <td>{{ r.party_size }}</td>
-          </tr>
-        {% empty %}
-          <tr><td colspan="5" style="color:var(--ink-soft);">No upcoming confirmed bookings.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+  </main>
+</div>
 
-  <!-- ===================== MENU MANAGEMENT ===================== -->
-  <div class="d-flex justify-content-between align-items-center mb-3 mt-4">
-    <h4 class="mb-0">🍽️ Menu Items</h4>
-    <a href="{% url 'admin_menu_add' %}" class="btn-brick btn-sm">+ Add New Item</a>
-  </div>
-  <div class="table-responsive mb-5">
-    <table class="table small align-middle">
-      <thead><tr><th>Photo</th><th>Name</th><th>Category</th><th>Price</th><th>Status</th><th>Actions</th></tr></thead>
-      <tbody>
-        {% for m in menu_items %}
-          <tr>
-            <td><img src="{{ m.display_image }}" style="width:44px;height:44px;object-fit:cover;border-radius:6px;" onerror="this.style.visibility='hidden'"></td>
-            <td>{{ m.name }}</td>
-            <td>{{ m.category.name }}</td>
-            <td>Tk {{ m.price|floatformat:0 }}</td>
-            <td>
-              {% if m.is_available %}
-                <span class="badge" style="background:var(--leaf);">Available</span>
-              {% else %}
-                <span class="badge" style="background:var(--ink-soft);">Hidden</span>
-              {% endif %}
-            </td>
-            <td>
-              <a href="{% url 'admin_menu_edit' m.id %}" class="btn btn-sm btn-outline-ink">Edit</a>
-              <form method="post" action="{% url 'admin_menu_delete' m.id %}" class="d-inline" onsubmit="return confirm('Delete {{ m.name|escapejs }}?');">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-sm btn-outline-ink">Delete</button>
-              </form>
-            </td>
-          </tr>
-        {% empty %}
-          <tr><td colspan="6" style="color:var(--ink-soft);">No menu items yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-{% endblock %}
+<script>
+// Hide messages after 6 seconds
+setTimeout(() => document.querySelector('.st-messages')?.remove(), 6000);
+
+// Menu table: search and page numbers
+const PER_PAGE = {{ menu_per_page }};  // MENU_ITEMS_PER_PAGE in settings.py
+const search = document.getElementById('menuSearch');
+const pages = document.getElementById('menuPages');
+const rows = [...document.querySelectorAll('#menuRows tr[data-text]')];
+
+function showMenuPage(number) {
+  const text = search.value.trim().toLowerCase();
+  const found = rows.filter((row) => row.dataset.text.includes(text));
+  const last = Math.max(1, Math.ceil(found.length / PER_PAGE));
+  const page = Math.min(Math.max(1, number), last);
+  const visible = found.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+
+  rows.forEach((row) => { row.hidden = !visible.includes(row); });
+  document.getElementById('menuEmpty').hidden = found.length > 0 || rows.length === 0;
+
+  pages.replaceChildren();
+  for (let n = 1; last > 1 && n <= last; n++) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'st-btn';
+    button.textContent = n;
+    button.setAttribute('aria-label', `Page ${n}`);
+    if (n === page) button.setAttribute('aria-current', 'page');
+    button.addEventListener('click', () => {
+      showMenuPage(n);
+      document.getElementById('menu').scrollIntoView();
+    });
+    pages.append(button);
+  }
+  // Come back to the same page after "Mark sold out" reloads the dashboard
+  try { sessionStorage.setItem('menuPage', page); } catch (e) { /* not allowed: start at 1 */ }
+}
+
+let startPage = 1;
+try { startPage = Number(sessionStorage.getItem('menuPage')) || 1; } catch (e) { /* start at 1 */ }
+showMenuPage(startPage);
+search.addEventListener('input', () => showMenuPage(1));
+</script>
+</body>
+</html>

@@ -1,9 +1,13 @@
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.contrib.auth.admin import UserAdmin
+from django.contrib.auth.models import User
 from django.core.mail import send_mail
 from django.conf import settings
 
 from .models import (
     Category,
+    CustomerProfile,
+    EventRequest,
     MenuItem,
     Order,
     OrderItem,
@@ -15,6 +19,40 @@ from .models import (
 admin.site.site_header = "DineSmart Admin"
 admin.site.site_title = "DineSmart Admin"
 admin.site.index_title = "DineSmart Administration"
+
+admin.site.unregister(User)
+
+
+@admin.register(User)
+class DineSmartUserAdmin(UserAdmin):
+
+    list_display = ("username", "email", "first_name", "role", "is_active")
+
+    # "Add user" asks for the email too, because staff log in with it
+    add_fieldsets = (
+        (None, {
+            "classes": ("wide",),
+            "fields": (
+                "username", "email", "first_name", "is_staff",
+                "password1", "password2",
+            ),
+        }),
+    )
+
+    @admin.display(description="Role")
+    def role(self, user):
+        if user.is_superuser:
+            return "Admin"
+        return "Staff" if user.is_staff else "Customer"
+
+
+@admin.register(CustomerProfile)
+class CustomerProfileAdmin(admin.ModelAdmin):
+
+    list_display = ("user", "phone", "address")
+
+    search_fields = ("user__username", "user__first_name", "phone")
+
 
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
@@ -35,11 +73,18 @@ class MenuItemAdmin(admin.ModelAdmin):
         "price",
         "spice_level",
         "is_available",
+        "is_featured",
     )
+
+    list_per_page = settings.MENU_ITEMS_PER_PAGE
+
+    # Tick the popular dishes right in the list, then press Save
+    list_editable = ("is_featured",)
 
     list_filter = (
         "category",
         "is_available",
+        "is_featured",
         "spice_level",
     )
 
@@ -79,9 +124,7 @@ class OrderAdmin(admin.ModelAdmin):
 
     def save_model(self, request, obj, form, change):
 
-        # -------------------------------------------------------
-        # Check previous order status
-        # -------------------------------------------------------
+        # Status before this save
 
         old_status = None
 
@@ -90,9 +133,6 @@ class OrderAdmin(admin.ModelAdmin):
             old_order = Order.objects.get(pk=obj.pk)
             old_status = old_order.status
 
-        # -------------------------------------------------------
-        # Save the order first
-        # -------------------------------------------------------
 
         super().save_model(
             request,
@@ -101,14 +141,8 @@ class OrderAdmin(admin.ModelAdmin):
             change
         )
 
-        # -------------------------------------------------------
-        # Send email ONLY when:
-        #
-        # Pending → Confirmed
-        #
-        # This prevents duplicate emails when admin
-        # simply saves an already confirmed order.
-        # -------------------------------------------------------
+        # Email only when the status changes from Pending to Confirmed,
+        # not every time an already confirmed order is saved
 
         if (
             change
@@ -164,21 +198,29 @@ class OrderAdmin(admin.ModelAdmin):
                 f"— DineSmart Team"
             )
 
-            send_mail(
-                subject=(
-                    f"DineSmart — Order #{obj.id} Confirmed"
-                ),
+            try:
+                send_mail(
+                    subject=(
+                        f"DineSmart — Order #{obj.id} Confirmed"
+                    ),
 
-                message=email_message,
+                    message=email_message,
 
-                from_email=settings.DEFAULT_FROM_EMAIL,
+                    from_email=settings.DEFAULT_FROM_EMAIL,
 
-                recipient_list=[
-                    obj.customer.email
-                ],
+                    recipient_list=[
+                        obj.customer.email
+                    ],
 
-                fail_silently=False,
-            )
+                    fail_silently=False,
+                )
+            except Exception:
+                # The order is saved; only the email failed
+                self.message_user(
+                    request,
+                    "Order saved, but the confirmation email could not be sent.",
+                    level=messages.WARNING,
+                )
 
 
 @admin.register(RestaurantTable)
@@ -201,12 +243,31 @@ class ReservationAdmin(admin.ModelAdmin):
         "customer",
         "party_size",
         "status",
+        "reminder_sent_at",
     )
 
     list_filter = (
         "status",
         "date",
     )
+
+
+@admin.register(EventRequest)
+class EventRequestAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id", "event_type", "customer", "phone", "date", "guests", "status", "final_price",
+    )
+
+    list_filter = ("status", "event_type")
+
+    search_fields = ("customer__first_name", "customer__email")
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if change and "status" in form.changed_data:
+            from .views import email_event_status
+            email_event_status(obj)
 
 
 @admin.register(Review)
@@ -222,3 +283,10 @@ class ReviewAdmin(admin.ModelAdmin):
     list_filter = (
         "rating",
     )
+
+
+# Every list in the admin panel (users, groups and all of Core) shows
+# ADMIN_ITEMS_PER_PAGE rows per page, unless it sets its own number.
+for model_admin in admin.site._registry.values():
+    if model_admin.list_per_page == admin.ModelAdmin.list_per_page:
+        model_admin.list_per_page = settings.ADMIN_ITEMS_PER_PAGE

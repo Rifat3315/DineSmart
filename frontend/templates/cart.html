@@ -57,18 +57,23 @@
 
         <form method="post" action="{% url 'checkout' %}">
           {% csrf_token %}
-          <label class="form-label">Payment Method</label>
-          <select class="form-select mb-3" name="payment_method">
-            <option value="bkash">bKash</option>
-            <option value="nagad">Nagad</option>
-            <option value="rocket">Rocket</option>
-            <option value="card">Card</option>
+          {% if user.is_authenticated and cart_items %}
+            <label class="form-label" for="deliveryAddress">Delivery Address</label>
+            <textarea class="form-control mb-3" id="deliveryAddress" name="delivery_address" rows="2" maxlength="255" placeholder="House, road, area" required>{{ last_address }}</textarea>
+            {% if needs_phone %}
+              <label class="form-label" for="deliveryPhone">Phone Number</label>
+              <input type="tel" class="form-control mb-3" id="deliveryPhone" name="phone" placeholder="01XXXXXXXXX" required>
+            {% endif %}
+          {% endif %}
+          <label class="form-label" for="paymentMethod">Payment Method</label>
+          <select class="form-select mb-3" id="paymentMethod" name="payment_method">
             <option value="cod" selected>Cash on Delivery</option>
+            <option value="sslcommerz">SSLCommerz (online payment)</option>
           </select>
           <button type="submit" class="btn-brick w-100" {% if not cart_items %}disabled{% endif %}>Confirm Order</button>
         </form>
         <p class="slot-note text-center mt-2">
-          {% if not user.is_authenticated %}You'll need to login before confirming.{% else %}Cash on Delivery confirms instantly — other methods take you to a payment step.{% endif %}
+          {% if not user.is_authenticated %}You'll need to login before confirming.{% else %}Cash on Delivery confirms instantly — SSLCommerz takes you to a payment step.{% endif %}
         </p>
       </div>
     </div>

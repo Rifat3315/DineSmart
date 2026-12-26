@@ -1,0 +1,30 @@
+{# One order card on the staff dashboard. Needs "order" and "section" (the part of the page to return to). #}
+<article class="st-order">
+  <div class="st-row">
+    <strong>#DS-{{ order.id }}</strong>
+    <small>{{ order.created_at|timesince }} ago</small>
+  </div>
+  <p>{{ order.customer.first_name|default:order.customer.username }}{% if order.customer.customer_profile %}, {{ order.customer.customer_profile.phone }}{% endif %}</p>
+  <p class="st-muted">{{ order.delivery_address|default:"No address given" }}</p>
+  <ul>
+    {% for line in order.items.all %}<li><span>{{ line.menu_item.name }}</span><b>x{{ line.quantity }}</b></li>{% endfor %}
+  </ul>
+  <div class="st-row">
+    <strong>Tk {{ order.total|floatformat:"0g" }}</strong>
+    <small>{{ order.get_payment_method_display }}{% if order.is_paid %}, Paid{% elif order.needs_payment %}, <b class="st-warn">{% if order.payment_status == 'pending' %}Check payment{% else %}Not paid yet{% endif %}</b>{% endif %}</small>
+  </div>
+  <div class="st-buttons">
+    {% if order.status == 'pending' %}
+      {% if not order.needs_payment %}
+      <form method="post" action="{% url 'staff_update_order' order.id 'preparing' %}#{{ section }}">{% csrf_token %}<button class="st-btn st-go">✔ Accept</button></form>
+      {% endif %}
+      <form method="post" action="{% url 'staff_update_order' order.id 'cancelled' %}#{{ section }}">{% csrf_token %}<button class="st-btn">✕ Reject</button></form>
+    {% elif order.status == 'confirmed' %}
+      <form method="post" action="{% url 'staff_update_order' order.id 'preparing' %}#{{ section }}">{% csrf_token %}<button class="st-btn st-go">Start Preparing</button></form>
+    {% elif order.status == 'preparing' %}
+      <form method="post" action="{% url 'staff_update_order' order.id 'ready' %}#{{ section }}">{% csrf_token %}<button class="st-btn st-go">Mark Ready</button></form>
+    {% elif order.status == 'ready' %}
+      <form method="post" action="{% url 'staff_update_order' order.id 'delivered' %}#{{ section }}">{% csrf_token %}<button class="st-btn st-go">Mark Delivered</button></form>
+    {% endif %}
+  </div>
+</article>

@@ -22,24 +22,30 @@ chatbot assistant.
 
 ### Customer-facing
 - Browse menu with category filter & search
-- Add to cart, checkout with simulated payment (bKash / Nagad / Rocket / Card / Cash on Delivery)
+- Add to cart, checkout with SSLCommerz online payment or Cash on Delivery
 - Real-time order status tracking (Pending → Preparing → Ready → Delivered)
 - Table reservation with **conflict-free booking** (two customers can never double-book
   the same table & time slot)
+- Plan a special event (birthday, corporate...): send a request, get a call, see the status in My Profile
 - Leave star ratings + comments on delivered dishes
 - AI chatbot (bilingual Bangla/English) that answers questions using **live** menu,
   order, and reservation data — not made-up answers
 - Register / Login / Forgot Password (email-based reset)
 
 ### Staff-facing
-- Separate staff login (`/staff/login/`), independent from the customer-facing site
+- Separate staff login (`/staff/login/`) with email, independent from the customer-facing site
+- Call customers about event requests (only an admin can set the price and confirm)
+- See the menu and mark dishes as sold out / available (only an admin can add, edit or delete dishes)
 - Accept or reject incoming orders
 - Advance orders through Preparing → Ready → Delivered
 - Confirm or reject table reservation requests
 - Customers automatically receive an email notification on every status change
 
 ### Admin (Django Admin Panel)
+- Separate admin login (`/admin/`) with email; staff accounts cannot enter
+- Manage users and decide who is staff
 - Full CRUD on menu items, categories, tables, orders, reservations, reviews
+- Pick which dishes come first in "Popular Dishes"; best sellers fill the rest automatically
 - Upload real dish photos directly from the admin panel
 
 ---
@@ -51,9 +57,9 @@ chatbot assistant.
 | Frontend | HTML5, CSS3 (custom design system), Bootstrap 5, vanilla JavaScript, Django Templates |
 | Backend | Python 3, Django 4.2 (LTS) |
 | Database | MySQL (via XAMPP), connected using PyMySQL |
-| AI Chatbot | Groq API (Llama 3.3 70B) with a lightweight Retrieval-Augmented Generation (RAG) approach |
+| AI Chatbot | Groq API (openai/gpt-oss-20b model) with a lightweight Retrieval-Augmented Generation (RAG) approach |
 | Auth | Django's built-in authentication system |
-| Email | Django console/SMTP email backend (password reset, status notifications) |
+| Email | Gmail SMTP (order, booking, reminder and password reset emails) |
 | Image handling | Pillow (for uploaded menu item photos) |
 
 ---
@@ -94,7 +100,7 @@ chatbot assistant.
   that return JSON or redirect.
 - **Backend ↔ Database:** Django's ORM (`core/models.py`) maps Python classes directly
   to MySQL tables — no raw SQL needed. Table booking uses `select_for_update()` inside
-  `transaction.atomic()` blocks, combined with a `unique_together` database constraint,
+  `transaction.atomic()` blocks, combined with a unique database constraint (cancelled bookings free the slot),
   to make double-booking impossible even under concurrent requests.
 - **Backend ↔ AI:** The chatbot endpoint (`/chatbot/ask/`) queries the database for
   live menu/order/reservation data, builds a context string, and sends it alongside the
@@ -153,14 +159,32 @@ source venv/Scripts/activate      # Windows Git Bash
 pip install -r requirements.txt
 ```
 
-### 4. Configure your Groq API key
+### 4. Fill in the .env file
 ```bash
 cp .env.example .env
 ```
-Open `.env` in a text editor and replace the placeholder with your real key:
+Open `.env` in a text editor and fill in at least:
 ```
 GROQ_API_KEY=gsk_your_real_key_here
+SECRET_KEY=your_own_secret_key
+DEBUG=1
 ```
+Make a secret key with:
+```bash
+python -c "from django.core.management.utils import get_random_secret_key as k; print(k())"
+```
+The project does not start without `SECRET_KEY`. Use `DEBUG=1` only on your own
+computer, never on the online server.
+
+For online payment, make a free SSLCommerz sandbox (test) account at
+https://developer.sslcommerz.com/registration/ and add its store ID and password
+to the same file:
+```
+SSLCOMMERZ_STORE_ID=your_store_id
+SSLCOMMERZ_STORE_PASSWORD=your_store_password
+SSLCOMMERZ_SANDBOX=1
+```
+Without these, the payment page runs in a clearly marked demo mode.
 
 ### 5. Run migrations & seed sample data
 ```bash
@@ -177,11 +201,27 @@ Visit **http://127.0.0.1:8000/**
 
 ---
 
+## ⏰ Booking checker on Render
+
+The checker emails customers when their booking starts and cancels no-shows
+after 10 minutes. On your laptop `runserver` starts it by itself. On Render:
+
+1. In Render → your service → **Environment**, add `CRON_SECRET` with a long
+   random value (also add `SECRET_KEY`, and `SITE_URL` = your Render address).
+2. Make a free account at https://cron-job.org and add a job that opens, every
+   minute: `https://<your-site>.onrender.com/tasks/check-reservations/<CRON_SECRET>/`
+
+The job also keeps the free Render service awake.
+
+---
+
 ## 👤 Default Accounts & Demo Data
 
 - **Superuser** — whatever you set with `createsuperuser`. Use it to log into:
   - `/admin/` — full Django admin panel
   - `/staff/login/` — the custom staff dashboard (same credentials)
+- **Staff account** — made by the admin in `/admin/` → Users → Add user: fill in the email and
+  tick **Staff status**. It can only open the staff dashboard, not `/admin/`.
 - **Demo data** — `seed_demo_data` creates 9 menu items across 5 categories and 4
   restaurant tables, ready to browse/order/book immediately.
 - **Customer accounts** — anyone can self-register via `/register/`.
@@ -196,5 +236,5 @@ Visit **http://127.0.0.1:8000/**
   Build Tools on Windows, since PyMySQL is pure Python.
 - **Direct Groq SDK instead of full LangChain** — fewer dependencies, same RAG
   approach (retrieve live DB data → augment the prompt → generate an answer).
-- **Console email backend by default** — so password reset & notification emails can
-  be tested locally (they print to the terminal) without needing real SMTP credentials.
+- **Secrets in `.env`, not in code** — the secret key, Gmail password and API keys
+  are never committed to git.

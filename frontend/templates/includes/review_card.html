@@ -1,0 +1,19 @@
+{# One review. Needs "r". #}
+<div class="col-md-6 col-lg-4">
+  <div class="p-4 h-100" style="background:#fff;border:1px solid var(--line);border-radius:var(--radius-card);overflow-wrap:anywhere;box-shadow:0 3px 10px rgba(0,48,73,0.05);">
+    <div class="d-flex align-items-center mb-3">
+      <div class="d-flex align-items-center justify-content-center me-3" style="width:46px;height:46px;border-radius:50%;background:var(--brick);color:#fff;font-weight:700;">
+        {{ r.customer.first_name|default:r.customer.username|first|upper }}
+      </div>
+      <div>
+        <div class="fw-bold" style="color:var(--ink);">{{ r.customer.first_name|default:r.customer.username }}</div>
+        <div class="small" style="color:var(--ink-soft);">{{ r.created_at|date:"M j, Y" }}</div>
+      </div>
+    </div>
+    <div class="mb-2" style="color:var(--turmeric);font-size:1.1rem;">
+      {% for i in "12345" %}{% if forloop.counter <= r.rating %}★{% else %}☆{% endif %}{% endfor %}
+    </div>
+    <p class="small mb-1" style="color:var(--ink-soft);">On <strong>{{ r.menu_item.name }}</strong></p>
+    {% if r.comment %}<p class="mb-0" style="color:var(--ink);">{{ r.comment }}</p>{% endif %}
+  </div>
+</div>

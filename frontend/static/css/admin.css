@@ -1,0 +1,445 @@
+/* =========================================================
+   DineSmart admin theme — same navy / red / orange palette
+   as css/style.css, applied to Django's admin panel.
+   ========================================================= */
+html[data-theme]{
+  --header-bg:#003049;
+  --header-color:#E9ECEF;
+  --header-branding-color:#FFFFFF;
+  --header-link-color:#FFFFFF;
+  --breadcrumbs-bg:#0A4463;
+  --breadcrumbs-fg:#C9D6DD;
+  --breadcrumbs-link-fg:#FFFFFF;
+  --primary:#003049;
+  --secondary:#0A4463;
+  --accent:#F77F00;
+  --button-bg:#0A4463;
+  --button-hover-bg:#003049;
+  --default-button-bg:#D62828;
+  --default-button-hover-bg:#B32121;
+  --font-family-primary:"Poppins","Segoe UI",system-ui,sans-serif;
+}
+html[data-theme], html[data-theme="light"]{
+  --link-fg:#0A4F78;
+  --link-hover-color:#D62828;
+  --ds-page:#F5F5F5;
+  --ds-card:#FFFFFF;
+  --ds-line:#E1E6EA;
+  --ds-muted:#4A6578;
+  --ds-bar:#1F6F9C;
+  --ds-track:#E9ECEF;
+  --ds-star:#B85F00;
+}
+html[data-theme="dark"]{
+  --link-fg:#8CC8EA;
+  --link-hover-color:#FFB366;
+  --ds-page:#121212;
+  --ds-card:#1C2226;
+  --ds-line:#333D44;
+  --ds-muted:#A9B8C2;
+  --ds-bar:#4C9FCB;
+  --ds-track:#2B343A;
+  --ds-star:#FFA94D;
+}
+@media (prefers-color-scheme:dark){
+  html[data-theme="auto"]{
+    --link-fg:#8CC8EA;
+    --link-hover-color:#FFB366;
+    --ds-page:#121212;
+    --ds-card:#1C2226;
+    --ds-line:#333D44;
+    --ds-muted:#A9B8C2;
+    --ds-bar:#4C9FCB;
+    --ds-track:#2B343A;
+    --ds-star:#FFA94D;
+  }
+}
+
+/* ---------- Header (every admin page) ---------- */
+#header{border-bottom:3px solid #F77F00;}
+#site-name a:link, #site-name a:visited{
+  display:inline-flex;
+  align-items:center;
+  gap:10px;
+  font-weight:600;
+}
+#site-name img{object-fit:contain;}
+.login #header{justify-content:center;}
+
+/* ---------- Dashboard page ---------- */
+.ds-dashboard .main > .content{background:var(--ds-page);}
+.ds-dashboard #content{padding:28px 32px 48px;max-width:1320px;}
+.ds-dashboard #content h1,
+.ds-dashboard #content h2,
+.ds-dashboard #content h3,
+.ds-dashboard #content p,
+.ds-dashboard #content ul,
+.ds-dashboard #content ol{margin:0;padding:0;}
+.ds-dashboard #content li{list-style:none;}
+
+.ds-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px;}
+.ds-dashboard #content .ds-top h1{font-size:1.6rem;font-weight:600;color:var(--body-loud-color);}
+.ds-top p{color:var(--ds-muted);font-size:.85rem;}
+.ds-actions{display:flex;flex-wrap:wrap;gap:10px;}
+a.ds-btn:link, a.ds-btn:visited{
+  padding:9px 18px;
+  border:1px solid var(--ds-muted);
+  border-radius:30px;
+  color:var(--body-fg);
+  font-weight:600;
+  text-decoration:none;
+}
+a.ds-btn:hover{border-color:var(--link-hover-color);color:var(--link-hover-color);}
+a.ds-btn-main:link, a.ds-btn-main:visited{background:#D62828;border-color:#D62828;color:#fff;}
+a.ds-btn-main:hover{background:#B32121;color:#fff;}
+
+.ds-card{
+  background:var(--ds-card);
+  border:1px solid var(--ds-line);
+  border-radius:10px;
+  padding:20px;
+  min-width:0;
+}
+
+/* Key numbers */
+.ds-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:16px;margin-bottom:16px;}
+.ds-stat{display:flex;flex-direction:column;gap:2px;color:var(--body-fg);text-decoration:none;}
+a.ds-stat:link, a.ds-stat:visited{color:var(--body-fg);}
+a.ds-stat:hover{border-color:var(--ds-muted);}
+.ds-stat span{font-size:.82rem;font-weight:500;}
+.ds-stat strong{font-size:1.7rem;line-height:1.3;font-weight:600;color:var(--body-loud-color);}
+.ds-stat small{font-size:.75rem;color:var(--ds-muted);}
+.ds-stat.ds-attention{background:rgba(247,127,0,.1);border-color:#F77F00;}
+
+/* Cards */
+.ds-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;align-items:start;}
+.ds-main, .ds-side{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);}
+.ds-card header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:16px;}
+.ds-dashboard #content .ds-card h2{font-size:1rem;font-weight:600;color:var(--body-loud-color);}
+.ds-dashboard #content .ds-card h3{font-size:.8rem;font-weight:500;color:var(--ds-muted);margin:16px 0 8px;}
+.ds-card header + h3{margin-top:0;}
+.ds-card header span{font-size:.8rem;color:var(--ds-muted);}
+.ds-dashboard #content p.ds-empty{color:var(--ds-muted);padding:12px 0;}
+
+/* Tables */
+.ds-scroll{overflow-x:auto;}
+.ds-card table{width:100%;border-collapse:collapse;}
+.ds-card table th, .ds-card table td{
+  padding:10px 12px 10px 0;
+  border-bottom:1px solid var(--ds-line);
+  background:transparent;
+  font-size:.82rem;
+  text-align:left;
+  vertical-align:middle;
+  white-space:nowrap;
+}
+.ds-card table thead th{color:var(--ds-muted);font-weight:500;border-top:none;}
+.ds-card table thead, .ds-card table tr{background:transparent;}
+.ds-card table tbody tr:last-child td{border-bottom:none;}
+.ds-card table small{display:block;color:var(--ds-muted);font-size:.74rem;}
+.ds-card table .ds-num{text-align:right;padding-right:0;font-variant-numeric:tabular-nums;}
+
+/* Status label: coloured dot + word */
+.ds-status{display:inline-flex;align-items:center;gap:7px;}
+.ds-status::before{content:"";width:9px;height:9px;border-radius:50%;background:#8A9BA6;}
+.ds-pending::before{background:#F77F00;}
+.ds-confirmed::before, .ds-preparing::before{background:var(--ds-bar);}
+.ds-ready::before, .ds-delivered::before, .ds-completed::before{background:#28A745;}
+.ds-cancelled::before{background:#D62828;}
+
+/* Sales chart */
+.ds-chart{display:grid;grid-template-columns:repeat(7,1fr);}
+.ds-col{position:relative;text-align:center;}
+.ds-plot{
+  height:170px;
+  padding-top:26px;
+  display:flex;
+  align-items:flex-end;
+  justify-content:center;
+  border-bottom:1px solid var(--ds-muted);
+}
+.ds-bar{position:relative;width:24px;border-radius:4px 4px 0 0;background:var(--ds-bar);}
+.ds-bar em{
+  position:absolute;
+  bottom:100%;
+  left:50%;
+  transform:translateX(-50%);
+  margin-bottom:4px;
+  font-style:normal;
+  font-size:.76rem;
+  font-weight:600;
+  white-space:nowrap;
+  color:var(--body-fg);
+}
+.ds-col > span{display:block;margin-top:8px;font-size:.76rem;color:var(--ds-muted);}
+.ds-col:hover .ds-plot{background:var(--ds-track);}
+.ds-tip{
+  display:none;
+  position:absolute;
+  z-index:2;
+  top:-14px;
+  left:50%;
+  transform:translateX(-50%);
+  padding:6px 10px;
+  border-radius:6px;
+  background:#003049;
+  color:#fff;
+  font-size:.74rem;
+  white-space:nowrap;
+}
+.ds-tip b{display:block;font-size:.82rem;}
+.ds-col:hover .ds-tip{display:block;}
+.ds-card details{margin-top:14px;font-size:.8rem;}
+.ds-card summary{cursor:pointer;color:var(--link-fg);}
+
+/* Orders by status */
+.ds-meters li + li{margin-top:13px;}
+.ds-meters a{display:flex;justify-content:space-between;font-size:.82rem;margin-bottom:5px;}
+.ds-meters a:link, .ds-meters a:visited{color:var(--body-fg);}
+.ds-track{height:8px;border-radius:4px;background:var(--ds-track);overflow:hidden;}
+.ds-track div{height:100%;border-radius:4px;background:var(--ds-bar);}
+
+/* Simple lists */
+.ds-list li{display:flex;justify-content:space-between;gap:12px;padding:9px 0;font-size:.82rem;border-bottom:1px solid var(--ds-line);}
+.ds-list li:last-child{border-bottom:none;}
+.ds-list b{font-weight:600;white-space:nowrap;}
+.ds-list small, .ds-reviews small{color:var(--ds-muted);font-size:.75rem;}
+.ds-reviews li{padding:10px 0;border-bottom:1px solid var(--ds-line);font-size:.82rem;}
+.ds-reviews li:first-child{padding-top:0;}
+.ds-reviews li:last-child{border-bottom:none;}
+.ds-reviews li div{display:flex;justify-content:space-between;gap:10px;}
+.ds-stars{color:var(--ds-star);white-space:nowrap;}
+
+/* Manage links */
+.ds-manage{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;}
+.ds-manage > div{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:11px 14px;border:1px solid var(--ds-line);border-radius:8px;}
+.ds-manage > div > :first-child{font-weight:500;}
+.ds-manage a.ds-add{font-size:.75rem;white-space:nowrap;}
+
+@media (max-width:1180px){
+  .ds-grid{grid-template-columns:minmax(0,1fr);}
+}
+@media (max-width:600px){
+  .ds-dashboard #content{padding:20px 14px 40px;}
+  .ds-stats{grid-template-columns:1fr 1fr;gap:10px;}
+  .ds-card{padding:16px;}
+  .ds-stat strong{font-size:1.35rem;}
+}
+
+
+/* =========================================================
+   Lists in the admin panel (Users, Orders, Menu items ...)
+   "body.change-list" makes these win over Django's own CSS.
+   ========================================================= */
+
+/* Filters above the list instead of beside it */
+body.change-list #changelist.filtered{
+  flex-direction:column;
+  align-items:stretch;
+}
+body.change-list #changelist-filter{
+  order:-1;
+  flex:none;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px;
+  margin:0 0 16px;
+  padding:12px 14px;
+  background:var(--ds-card);
+  border:1px solid var(--ds-line);
+  border-radius:10px;
+}
+body.change-list #changelist-filter h2{
+  margin:0 4px 0 0;
+  padding:0;
+  background:none;
+  color:var(--ds-muted);
+  font-size:.72rem;
+  font-weight:600;
+  letter-spacing:.08em;
+}
+body.change-list #changelist-filter details{
+  position:relative;
+}
+body.change-list #changelist-filter details > summary{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  margin:0;
+  padding:7px 14px;
+  border:1px solid var(--ds-line);
+  border-radius:30px;
+  background:var(--ds-card);
+  color:var(--body-fg);
+  font-size:.8rem;
+  font-weight:500;
+  white-space:nowrap;
+  cursor:pointer;
+}
+body.change-list #changelist-filter details > summary::before{
+  content:none;
+}
+body.change-list #changelist-filter details > summary::after{
+  content:"▾";
+  font-size:.7rem;
+  color:var(--ds-muted);
+}
+body.change-list #changelist-filter details > summary:hover,
+body.change-list #changelist-filter details[open] > summary{
+  border-color:var(--ds-muted);
+}
+/* A filter that is in use */
+body.change-list #changelist-filter details.ds-filter-active > summary{
+  background:#003049;
+  border-color:#003049;
+  color:#fff;
+}
+body.change-list #changelist-filter details.ds-filter-active > summary::after{
+  color:#fff;
+}
+/* The choices, as a dropdown menu */
+body.change-list #changelist-filter details ul{
+  position:absolute;
+  z-index:30;
+  top:calc(100% + 6px);
+  left:0;
+  min-width:200px;
+  max-height:320px;
+  overflow-y:auto;
+  margin:0;
+  padding:6px;
+  border:1px solid var(--ds-line);
+  border-radius:10px;
+  background:var(--ds-card);
+  box-shadow:0 10px 28px rgba(0,48,73,.18);
+}
+body.change-list #changelist-filter li{
+  list-style:none;
+  margin:0;
+  padding:0;
+}
+body.change-list #changelist-filter li.selected{
+  border:none;
+}
+body.change-list #changelist-filter li a{
+  display:block;
+  padding:8px 12px;
+  border-radius:6px;
+  color:var(--body-fg);
+  font-size:.82rem;
+}
+body.change-list #changelist-filter li a:hover{
+  background:var(--ds-track);
+  color:var(--body-fg);
+}
+body.change-list #changelist-filter li.selected a{
+  background:rgba(247,127,0,.14);
+  color:var(--body-loud-color);
+  font-weight:600;
+}
+body.change-list #changelist-filter #changelist-filter-clear{
+  order:99;
+  margin:0 0 0 auto;
+  padding:0;
+  font-size:.8rem;
+}
+body.change-list #changelist-filter #changelist-filter-clear a{
+  color:#D62828;
+}
+
+/* Search box */
+body.change-list #changelist #toolbar{
+  margin-bottom:12px;
+  padding:10px 14px;
+  border:1px solid var(--ds-line);
+  border-radius:10px;
+  background:var(--ds-card);
+}
+body.change-list #changelist #toolbar form input[type="text"]{
+  min-width:min(320px,60vw);
+  padding:7px 14px;
+  border-radius:30px;
+}
+body.change-list #changelist #toolbar form input[type="submit"]{
+  padding:7px 16px;
+  border-radius:30px;
+}
+
+/* The table */
+body.change-list #changelist .results{
+  border:1px solid var(--ds-line);
+  border-radius:10px;
+  overflow-x:auto;
+  background:var(--ds-card);
+}
+body.change-list #changelist table thead th{
+  background:var(--ds-track);
+}
+body.change-list #changelist table tbody tr:hover td,
+body.change-list #changelist table tbody tr:hover th{
+  background:rgba(247,127,0,.06);
+}
+
+/* Page numbers under the list */
+body.change-list #changelist .paginator{
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:center;
+  align-items:center;
+  gap:8px;
+  margin-top:6px;
+  padding:18px 0 6px;
+  border:none;
+  background:none;
+  line-height:1;
+}
+body.change-list #changelist .paginator a,
+body.change-list #changelist .paginator .this-page{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:38px;
+  height:38px;
+  margin:0;
+  padding:0 12px;
+  border:1px solid var(--ds-line);
+  border-radius:30px;
+  background:var(--ds-card);
+  color:var(--body-fg);
+  font-size:.85rem;
+  font-weight:600;
+}
+body.change-list #changelist .paginator a:hover{
+  border-color:var(--ds-muted);
+}
+body.change-list #changelist .paginator .this-page{
+  background:#003049;
+  border-color:#003049;
+  color:#fff;
+}
+body.change-list #changelist .paginator a.showall{
+  border:none;
+  background:none;
+  color:var(--link-fg);
+  font-weight:500;
+}
+body.change-list #changelist .paginator input.default{
+  margin-left:auto;
+}
+
+@media (max-width:767px){
+  body.change-list #changelist #toolbar form > div{
+    display:flex;
+    align-items:center;
+    gap:8px;
+  }
+  body.change-list #changelist #toolbar form input[type="text"]{
+    flex:1;
+    width:auto;
+    min-width:0;
+  }
+  body.change-list #changelist-filter details ul{
+    max-width:calc(100vw - 48px);
+  }
+}

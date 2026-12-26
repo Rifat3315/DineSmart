@@ -1,52 +1,181 @@
+import logging
+from io import StringIO
+import uuid
 from decimal import Decimal
 from django.contrib import messages
-from django.contrib.auth import authenticate, login as auth_login, logout as auth_logout
+from django.contrib.auth import login as auth_login, logout as auth_logout
 from django.contrib.auth.decorators import login_required
-from django.db import transaction
-from django.http import JsonResponse
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from django.db.models import Q, Sum
+from django.db.models.functions import Coalesce
+from django.http import Http404, HttpResponse, JsonResponse
+from django.utils.crypto import constant_time_compare
 from django.core import signing
+from django.core.cache import cache
+from django.core.paginator import Paginator
 from django.core.mail import send_mail
 from django.conf import settings
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.urls import reverse
 from datetime import timedelta
 from django.shortcuts import render, redirect, get_object_or_404
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from django.contrib.auth.models import User
-from .models import Category, MenuItem, Order, OrderItem, Reservation, RestaurantTable, Review
+from . import payments
+from .accounts import LoginLocked, authenticate_by_email, clean_phone
+from .forms import EventRequestForm
+from .models import (
+    Category, CustomerProfile, EventRequest, MenuItem, Order, OrderItem, Reservation,
+    RestaurantTable, Review,
+)
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------
 # Pages
 # ---------------------------------------------------------------
+def popular_dishes():
+    """
+    The dishes for "Popular Dishes" on the home page:
+    1. dishes picked by an admin (is_featured) come first
+    2. then the best sellers, without cancelled orders
+    3. dishes nobody has ordered yet fill what is left
+    """
+    return (
+        MenuItem.objects.filter(is_available=True)
+        .select_related('category')
+        .annotate(sold=Coalesce(
+            Sum('orderitem__quantity', filter=~Q(orderitem__order__status='cancelled')), 0
+        ))
+        .order_by('-is_featured', '-sold', 'category__display_order', 'name')[:settings.POPULAR_DISHES_ON_HOME]
+    )
+
+
 def home(request):
-    featured = MenuItem.objects.filter(is_available=True).select_related('category')[:4]
+    featured = popular_dishes()
     recent_reviews = (
         Review.objects.select_related('customer', 'menu_item')
-        .order_by('-created_at')[:6]
+        .order_by('-created_at')[:settings.REVIEWS_ON_HOME]
     )
     return render(request, 'home.html', {'featured': featured, 'recent_reviews': recent_reviews})
 
 
+def reviews(request):
+    """All customer reviews, newest first."""
+    from django.db.models import Avg
+
+    all_reviews = (
+        Review.objects.select_related('customer', 'menu_item').order_by('-created_at', '-id')
+    )
+    return render(request, 'reviews.html', {
+        'page': Paginator(all_reviews, settings.REVIEWS_PER_PAGE).get_page(request.GET.get('page')),
+        'average': all_reviews.aggregate(value=Avg('rating'))['value'],
+    })
+
+
+@login_required
+def profile(request):
+    """My Profile: the customer's own details and all previous orders."""
+    my_profile = CustomerProfile.objects.filter(user=request.user).first()
+    form = {
+        'full_name': request.user.first_name,
+        'phone': my_profile.phone if my_profile else '',
+        'address': my_profile.address if my_profile else '',
+    }
+
+    if request.method == 'POST':
+        form = {key: request.POST.get(key, '').strip() for key in form}
+        phone = clean_phone(form['phone'])
+
+        if not form['full_name'] or len(form['full_name']) > 150:
+            messages.error(request, "Please enter your name (up to 150 characters).")
+        elif not phone:
+            messages.error(request, "Please enter a valid phone number, e.g. 01712345678.")
+        elif len(form['address']) > 255:
+            messages.error(request, "The address can be up to 255 characters.")
+        else:
+            with transaction.atomic():
+                request.user.first_name = form['full_name']
+                request.user.save(update_fields=['first_name'])
+                CustomerProfile.objects.update_or_create(
+                    user=request.user,
+                    defaults={'phone': phone, 'address': form['address']},
+                )
+            messages.success(request, "Your profile has been saved.")
+            return redirect('profile')
+
+    orders = (
+        Order.objects.filter(customer=request.user)
+        .prefetch_related('items__menu_item')
+        .order_by('-created_at', '-id')
+    )
+    return render(request, 'profile.html', {
+        'form': form,
+        'events': request.user.event_requests.all(),
+        'page': Paginator(orders, settings.ORDERS_PER_PAGE).get_page(request.GET.get('page')),
+    })
+
+
 def menu(request):
+    """The full menu, page by page, with category filter and search."""
     from django.db.models import Avg, Count
 
-    categories = Category.objects.all()
     items = (
         MenuItem.objects.filter(is_available=True)
         .select_related('category')
-        .prefetch_related('reviews__customer')
         .annotate(avg_rating=Avg('reviews__rating'), review_count=Count('reviews'))
+        .order_by('category__display_order', 'category__name', 'name', 'id')
     )
-    return render(request, 'menu.html', {'categories': categories, 'items': items})
+
+    search = request.GET.get('q', '').strip()
+    category = request.GET.get('category', '')
+    if search:
+        items = items.filter(name__icontains=search)
+    if category:
+        items = items.filter(category__slug=category)
+
+    page = Paginator(items, settings.MENU_ITEMS_PER_PAGE).get_page(request.GET.get('page'))
+    return render(request, 'menu.html', {
+        'categories': Category.objects.all(),
+        'page': page,
+        'page_numbers': page.paginator.get_elided_page_range(page.number, on_each_side=1, on_ends=1),
+        'search': search,
+        'category': category,
+    })
+
+
+def _slot_label(start, end):
+    """('12:00', '14:00') -> '12:00 - 2:00 PM'"""
+    def clock(text):
+        hour, minute = text.split(':')
+        return f"{int(hour) % 12 or 12}:{minute}", 'AM' if int(hour) < 12 else 'PM'
+
+    (start_text, start_half), (end_text, end_half) = clock(start), clock(end)
+    if start_half != end_half:
+        start_text += f" {start_half}"
+    return f"{start_text} - {end_text} {end_half}"
 
 
 def reservation(request):
     tables = RestaurantTable.objects.all()
     my_reservations = []
     if request.user.is_authenticated:
-        my_reservations = Reservation.objects.filter(customer=request.user).select_related('table')[:5]
-    return render(request, 'reservation.html', {'tables': tables, 'my_reservations': my_reservations})
+        my_reservations = Reservation.objects.filter(customer=request.user).select_related('table')[:settings.RECENT_ITEMS]
+    return render(request, 'reservation.html', {
+        'tables': tables,
+        'my_reservations': my_reservations,
+        'today': timezone.localdate().isoformat(),
+        'party_sizes': settings.PARTY_SIZES,
+        'slots': [
+            {'label': _slot_label(start, end), 'start': start}
+            for start, end in settings.BOOKING_SLOTS
+        ],
+    })
 
 
 def order_tracking(request):
@@ -56,7 +185,7 @@ def order_tracking(request):
         orders = (
             Order.objects.filter(customer=request.user)
             .prefetch_related('items__menu_item')
-            .order_by('-created_at')[:5]
+            .order_by('-created_at')[:settings.RECENT_ITEMS]
         )
         my_reviews = {
             r.menu_item_id: r.id
@@ -91,6 +220,19 @@ def submit_review(request):
     menu_item = MenuItem.objects.filter(id=item_id).first()
     if not menu_item:
         messages.error(request, "That menu item could not be found.")
+        return redirect('order_tracking')
+
+    # Only customers who got this dish delivered may review it
+    bought = OrderItem.objects.filter(
+        order__customer=request.user,
+        order__status='delivered',
+        menu_item=menu_item,
+    ).exists()
+    if not bought:
+        messages.error(
+            request,
+            "You can review a dish only after it has been delivered to you."
+        )
         return redirect('order_tracking')
 
     Review.objects.update_or_create(
@@ -134,10 +276,25 @@ def cart_view(request):
         subtotal += line_total
         cart_items.append({'item': mi, 'qty': qty, 'line_total': line_total})
 
-    delivery_fee = Decimal('40') if cart_items else Decimal('0')
+    delivery_fee = Decimal(settings.DELIVERY_FEE) if cart_items else Decimal('0')
     total = subtotal + delivery_fee
 
+    # Fill in the saved address (or the last order's), to save typing
+    last_address = ''
+    needs_phone = False
+    if request.user.is_authenticated:
+        my_profile = CustomerProfile.objects.filter(user=request.user).first()
+        last_address = (my_profile.address if my_profile else '') or (
+            Order.objects.filter(customer=request.user)
+            .exclude(delivery_address='')
+            .values_list('delivery_address', flat=True)
+            .first() or ''
+        )
+        needs_phone = my_profile is None
+
     return render(request, 'cart.html', {
+        'last_address': last_address,
+        'needs_phone': needs_phone,
         'cart_items': cart_items,
         'subtotal': subtotal,
         'delivery_fee': delivery_fee,
@@ -152,8 +309,17 @@ def add_to_cart(request, item_id):
         cart[key] = cart.get(key, 0) + 1
         request.session['cart'] = cart
         request.session.modified = True
+
+        # The home page adds dishes with fetch() (see main.js), without a reload
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return JsonResponse({'cart_count': sum(cart.values())})
+
         messages.success(request, "Added to cart.")
-    return redirect(request.POST.get('next') or 'cart')
+
+    next_url = request.POST.get('next', '')
+    if url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+        return redirect(next_url)
+    return redirect('cart')
 
 
 def decrease_cart_item(request, item_id):
@@ -203,118 +369,103 @@ def checkout(request):
         'cod'
     )
 
-    # -------------------------------------------------------
-    # 1. CREATE ORDER
-    # -------------------------------------------------------
+    if payment_method not in Order.CHECKOUT_METHODS:
+        messages.error(request, "Please choose a payment method.")
+        return redirect('cart')
 
-    order = Order.objects.create(
-        customer=request.user,
-        payment_method=payment_method
-    )
+    delivery_address = request.POST.get('delivery_address', '').strip()
 
-    # -------------------------------------------------------
-    # 2. CREATE ORDER ITEMS
-    # -------------------------------------------------------
+    if not delivery_address or len(delivery_address) > 255:
+        messages.error(
+            request,
+            "Please enter your delivery address (up to 255 characters)."
+        )
+        return redirect('cart')
+
+    # Accounts made before phone numbers were saved don't have one yet
+    phone = None
+    if not CustomerProfile.objects.filter(user=request.user).exists():
+        phone = clean_phone(request.POST.get('phone', ''))
+        if not phone:
+            messages.error(request, "Please enter a valid phone number, e.g. 01712345678.")
+            return redirect('cart')
+
+    # 1. Create the order and its items (all saved, or nothing)
 
     ids = [int(i) for i in cart.keys()]
 
-    for mi in MenuItem.objects.filter(id__in=ids):
+    # A dish may have been sold out or deleted after it was put in the cart
+    available = {
+        str(i) for i in
+        MenuItem.objects.filter(id__in=ids, is_available=True).values_list('id', flat=True)
+    }
+    if len(available) < len(cart):
+        request.session['cart'] = {key: qty for key, qty in cart.items() if key in available}
+        messages.error(
+            request,
+            "Sorry, a dish in your cart is sold out, so we removed it. "
+            "Please check your cart and order again."
+        )
+        return redirect('cart')
 
-        OrderItem.objects.create(
-            order=order,
-            menu_item=mi,
-            quantity=cart[str(mi.id)],
-            unit_price=mi.price,
+    with transaction.atomic():
+
+        if phone:
+            CustomerProfile.objects.create(user=request.user, phone=phone)
+
+        CustomerProfile.objects.filter(
+            user=request.user, address=''
+        ).update(address=delivery_address)
+
+        order = Order.objects.create(
+            customer=request.user,
+            payment_method=payment_method,
+            delivery_address=delivery_address,
         )
 
-    # -------------------------------------------------------
-    # 3. CLEAR CART
-    # -------------------------------------------------------
+        for mi in MenuItem.objects.filter(id__in=ids):
+
+            OrderItem.objects.create(
+                order=order,
+                menu_item=mi,
+                quantity=cart[str(mi.id)],
+                unit_price=mi.price,
+            )
+
 
     request.session['cart'] = {}
     request.session.modified = True
 
-    # -------------------------------------------------------
-    # 4. SEND ORDER EMAIL
-    # -------------------------------------------------------
+    # 3. Email the customer (the order stays valid if this fails)
 
-    if request.user.email:
+    email_sent = _notify_customer(
+        request.user,
+        f"DineSmart — Order #{order.id} Received",
+        f"Hi {request.user.first_name or request.user.username},\n\n"
+        f"Thank you for ordering from DineSmart!\n\n"
+        f"Your order has been received successfully.\n\n"
+        f"Order ID: #DS-{order.id}\n"
+        f"Payment Method: {order.get_payment_method_display()}\n"
+        f"Status: {order.get_status_display()}\n"
+        f"Delivery Address: {order.delivery_address}\n\n"
+        f"{_order_lines(order)}"
+        f"You can track your order from your DineSmart account.\n\n"
+        f"Thank you for choosing DineSmart!\n\n"
+        f"— DineSmart Team",
+    )
 
-        order_items = (
-            order.items
-            .select_related('menu_item')
-            .all()
-        )
-
-        item_lines = ""
-
-        for item in order_items:
-
-            item_lines += (
-                f"{item.menu_item.name} "
-                f"x{item.quantity} "
-                f"— Tk {item.line_total:.0f}\n"
-            )
-
-        email_message = (
-            f"Hi {request.user.first_name or request.user.username},\n\n"
-
-            f"Thank you for ordering from DineSmart!\n\n"
-
-            f"Your order has been received successfully.\n\n"
-
-            f"Order ID: #DS-{order.id}\n"
-            f"Payment Method: "
-            f"{order.get_payment_method_display()}\n"
-            f"Status: {order.get_status_display()}\n\n"
-
-            f"ORDER ITEMS\n"
-            f"--------------------\n"
-            f"{item_lines}\n"
-
-            f"Delivery Fee: "
-            f"Tk {order.delivery_fee:.0f}\n"
-
-            f"Total: "
-            f"Tk {order.total:.0f}\n\n"
-
-            f"You can track your order from "
-            f"your DineSmart account.\n\n"
-
-            f"Thank you for choosing DineSmart!\n\n"
-
-            f"— DineSmart Team"
-        )
-
-        send_mail(
-            subject=f"DineSmart — Order #{order.id} Received",
-
-            message=email_message,
-
-            from_email=settings.DEFAULT_FROM_EMAIL,
-
-            recipient_list=[request.user.email],
-
-            fail_silently=False,
-        )
-
-    # -------------------------------------------------------
-    # 5. COD ORDER
-    # -------------------------------------------------------
+    # 4. Cash on delivery: done
 
     if payment_method == 'cod':
 
-        messages.success(
-            request,
-            f"Order #{order.id} received successfully! "
-            f"A confirmation email has been sent."
-        )
+        text = f"Order #{order.id} received successfully!"
+        if email_sent:
+            text += " A confirmation email has been sent."
+        messages.success(request, text)
 
         return redirect('order_tracking')
 
-    # -------------------------------------------------------
-    # 6. ONLINE PAYMENT
-    # -------------------------------------------------------
+    # 5. Online payment: go to the payment page
 
     return redirect(
         'payment_simulate',
@@ -322,53 +473,45 @@ def checkout(request):
     )
 
 
-# ===============================================================
-# CUSTOMER ORDER CANCELLATION
-# ===============================================================
+def _order_lines(order):
+    """The list of dishes and the total, for emails."""
+    lines = "".join(
+        f"{item.menu_item.name} x{item.quantity} — Tk {item.line_total:.0f}\n"
+        for item in order.items.select_related('menu_item')
+    )
+    return (
+        f"ORDER ITEMS\n"
+        f"--------------------\n"
+        f"{lines}\n"
+        f"Delivery Fee: Tk {order.delivery_fee:.0f}\n"
+        f"Total: Tk {order.total:.0f}\n\n"
+    )
+
+
+# ---------------------------------------------------------------
+# Customer order cancellation
+# ---------------------------------------------------------------
 
 @login_required
 @require_POST
 def cancel_order(request, order_id):
+    order = get_object_or_404(Order, id=order_id, customer=request.user)
 
-    order = get_object_or_404(
-        Order,
-        id=order_id,
-        customer=request.user,
+    # Customer can cancel only pending orders. One UPDATE with the status in
+    # the filter, so it can't happen at the same moment staff accept it.
+    cancelled = Order.objects.filter(id=order.id, status="pending").update(
+        status="cancelled", updated_at=timezone.now()
     )
-
-    # Customer can cancel only pending orders
-    if order.status != "pending":
-
-        messages.error(
-            request,
-            "This order can no longer be cancelled."
-        )
-
+    if not cancelled:
+        messages.error(request, "This order can no longer be cancelled.")
         return redirect("order_tracking")
 
-    # Change order status
-    order.status = "cancelled"
-
-    order.save(
-        update_fields=["status"]
-    )
-
-    messages.success(
-        request,
-        f"Order #{order.id} has been cancelled successfully."
-    )
-
+    messages.success(request, f"Order #{order.id} has been cancelled successfully.")
     return redirect("order_tracking")
-# ---------------------------------------------------------------
-# Payment simulation
-#
-# Real bKash/Nagad/Rocket/card integrations require a registered
-# merchant account and sandbox API credentials from each provider —
-# not something a student project can get instantly. This screen
-# mimics that checkout step (enter phone/PIN or card details) so the
-# full user flow works end-to-end. Swap in the real gateway SDK here
-# later without changing anything else in the app.
-# ---------------------------------------------------------------
+
+
+# Online payment with SSLCommerz (see payments.py for how it works)
+@login_required
 def payment_simulate(request, order_id):
     order = Order.objects.filter(
         id=order_id,
@@ -379,190 +522,177 @@ def payment_simulate(request, order_id):
         messages.error(request, "Order not found.")
         return redirect('cart')
 
-    if order.is_paid or order.status == 'cancelled':
+    # Already paid, cancelled, cash on delivery, or being checked
+    if not order.needs_payment or order.payment_status == 'pending':
         return redirect('order_tracking')
+
+    demo = settings.DEBUG and not payments.is_configured()
 
     if request.method == 'POST':
 
-        action = request.POST.get('action')
-
-        # =====================================================
-        # PAYMENT SUCCESS
-        # =====================================================
-
-        if action == 'pay':
-
-            import random
-            from django.utils import timezone
-
-            # -------------------------------------------------
-            # Generate transaction ID
-            # -------------------------------------------------
-
-            transaction_id = (
-                f"TXN{random.randint(10**9, 10**10 - 1)}"
+        if request.POST.get('action') != 'pay':
+            # Not if the payment arrived in the meantime
+            Order.objects.filter(id=order.id, status='pending', is_paid=False).update(
+                status='cancelled', updated_at=timezone.now()
             )
-
-            # -------------------------------------------------
-            # Update payment/order status
-            # -------------------------------------------------
-
-            order.is_paid = True
-            order.status = 'confirmed'
-            order.transaction_id = transaction_id
-            order.paid_at = timezone.now()
-
-            order.save(
-                update_fields=[
-                    'is_paid',
-                    'status',
-                    'transaction_id',
-                    'paid_at',
-                    'updated_at'
-                ]
-            )
-
-            # =================================================
-            # SEND REAL ORDER CONFIRMATION EMAIL
-            # =================================================
-
-            if request.user.email:
-
-                order_items = (
-                    order.items
-                    .select_related('menu_item')
-                    .all()
-                )
-
-                item_lines = ""
-
-                for item in order_items:
-
-                    item_lines += (
-                        f"{item.menu_item.name} "
-                        f"x{item.quantity} "
-                        f"— Tk {item.line_total:.0f}\n"
-                    )
-
-                email_message = (
-                    f"Hi {request.user.first_name or request.user.username},\n\n"
-
-                    f"Thank you for ordering from DineSmart!\n\n"
-
-                    f"Your payment was successful and your order "
-                    f"has been confirmed.\n\n"
-
-                    f"Order ID: #DS-{order.id}\n"
-                    f"Payment Method: "
-                    f"{order.get_payment_method_display()}\n"
-                    f"Payment Status: Paid\n"
-                    f"Order Status: Confirmed\n"
-                    f"Transaction ID: {order.transaction_id}\n"
-                    f"Paid At: "
-                    f"{order.paid_at.strftime('%d %B %Y, %I:%M %p')}\n\n"
-
-                    f"ORDER ITEMS\n"
-                    f"--------------------\n"
-                    f"{item_lines}\n"
-
-                    f"Delivery Fee: "
-                    f"Tk {order.delivery_fee:.0f}\n"
-
-                    f"Total Paid: "
-                    f"Tk {order.total:.0f}\n\n"
-
-                    f"You can track your order from your "
-                    f"DineSmart account.\n\n"
-
-                    f"Thank you for choosing DineSmart!\n\n"
-
-                    f"— DineSmart Team"
-                )
-
-                send_mail(
-                    subject=(
-                        f"DineSmart — Payment Successful "
-                        f"for Order #{order.id}"
-                    ),
-
-                    message=email_message,
-
-                    from_email=settings.DEFAULT_FROM_EMAIL,
-
-                    recipient_list=[
-                        request.user.email
-                    ],
-
-                    fail_silently=False,
-                )
-
-            # -------------------------------------------------
-            # Success message
-            # -------------------------------------------------
-
-            messages.success(
-                request,
-                f"Payment received via "
-                f"{order.get_payment_method_display()}! "
-                f"Order #{order.id} confirmed. "
-                f"Transaction ID: {order.transaction_id}"
-            )
-
-            return redirect('order_tracking')
-
-        # =====================================================
-        # PAYMENT CANCELLED
-        # =====================================================
-
-        else:
-
-            order.status = 'cancelled'
-
-            order.save(
-                update_fields=[
-                    'status',
-                    'updated_at'
-                ]
-            )
-
             messages.info(
                 request,
                 "Payment cancelled — your order was not placed."
             )
-
             return redirect('cart')
 
-    # =========================================================
-    # PAYMENT PAGE
-    # =========================================================
+        if demo:
+            _mark_order_paid(order.id, f"DEMO-{uuid.uuid4().hex[:10]}")
+            return redirect('payment_result', order_id=order.id)
 
-    BRANDS = {
-        'bkash': {
-            'name': 'bKash',
-            'color': '#E2136E'
-        },
+        if not payments.is_configured():
+            messages.error(request, "Online payment is not available right now.")
+            return redirect('payment_simulate', order_id=order.id)
 
-        'nagad': {
-            'name': 'Nagad',
-            'color': '#F6921E'
-        },
-
-        'rocket': {
-            'name': 'Rocket',
-            'color': '#8C3494'
-        },
-    }
-
-    brand = BRANDS.get(order.payment_method)
+        try:
+            return redirect(payments.start_session(request, order))
+        except payments.PaymentError as e:
+            logger.warning("SSLCommerz session failed for order %s: %s", order.id, e)
+            messages.error(
+                request,
+                "We couldn't open the payment page. Please try again in a moment."
+            )
+            return redirect('payment_simulate', order_id=order.id)
 
     return render(
         request,
         'payment_simulate.html',
         {
             'order': order,
-            'brand': brand
+            'demo': demo,
         }
     )
+
+
+@csrf_exempt
+def payment_callback(request, result):
+    """
+    SSLCommerz calls this after a payment try (result: success, fail,
+    cancel or ipn). The request comes from another website, so there is no
+    CSRF token and no login here. That is safe, because the order is only
+    marked as paid after SSLCommerz itself confirms the val_id.
+    """
+    val_id = request.POST.get('val_id')
+
+    if result in ('success', 'ipn') and val_id:
+        try:
+            _confirm_payment(val_id)
+        except payments.PaymentError as e:
+            logger.warning("SSLCommerz validation failed: %s", e)
+            if result == 'ipn':
+                return HttpResponse(status=503)
+
+    if result == 'ipn':
+        return HttpResponse("OK")
+
+    order_id = payments.order_id_from(request.POST.get('tran_id'))
+    if order_id is None:
+        return redirect('order_tracking')
+    return redirect('payment_result', order_id=order_id)
+
+
+def _confirm_payment(val_id):
+    """Check a payment with SSLCommerz, then mark its order as paid."""
+    data = payments.validate(val_id)
+    if not data:
+        return
+
+    order = Order.objects.filter(id=payments.order_id_from(data.get('tran_id'))).first()
+    try:
+        amount = Decimal(str(data.get('amount')))
+    except ArithmeticError:
+        amount = Decimal('0')
+    if not amount.is_finite():
+        amount = Decimal('0')
+
+    # Nobody may pay Tk 10 for a Tk 1000 order
+    if not order or data.get('currency_type') != 'BDT' or amount < order.total:
+        logger.warning("SSLCommerz payment does not match an order: %s", data.get('tran_id'))
+        return
+
+    # risk_level 1 = SSLCommerz thinks it may be fraud: staff check it first
+    _mark_order_paid(order.id, data['tran_id'], risky=str(data.get('risk_level')) == '1')
+
+
+def _mark_order_paid(order_id, transaction_id, risky=False):
+    with transaction.atomic():
+        # Locked, because the customer and the IPN can arrive together
+        order = Order.objects.select_for_update().get(id=order_id)
+        if order.is_paid:
+            return
+
+        order.transaction_id = transaction_id
+        if risky:
+            order.payment_status = 'pending'
+        else:
+            order.is_paid = True
+            order.payment_status = 'paid'
+            order.paid_at = timezone.now()
+            if order.status == 'pending':
+                order.status = 'confirmed'
+        order.save()
+
+    if risky or order.status == 'cancelled':
+        return
+
+    _notify_customer(
+        order.customer,
+        f"DineSmart — Payment Successful for Order #{order.id}",
+        f"Hi {order.customer.first_name or order.customer.username},\n\n"
+        f"Thank you for ordering from DineSmart!\n\n"
+        f"Your payment was successful and your order has been confirmed.\n\n"
+        f"Order ID: #DS-{order.id}\n"
+        f"Payment Method: {order.get_payment_method_display()}\n"
+        f"Payment Status: Paid\n"
+        f"Order Status: {order.get_status_display()}\n"
+        f"Transaction ID: {order.transaction_id}\n"
+        f"Paid At: {timezone.localtime(order.paid_at).strftime('%d %B %Y, %I:%M %p')}\n"
+        f"Delivery Address: {order.delivery_address}\n\n"
+        f"{_order_lines(order)}"
+        f"You can track your order from your DineSmart account.\n\n"
+        f"Thank you for choosing DineSmart!\n\n"
+        f"— DineSmart Team",
+    )
+
+
+@login_required
+def payment_result(request, order_id):
+    """Tell the customer what happened, based on what is saved in the database."""
+    order = get_object_or_404(Order, id=order_id, customer=request.user)
+
+    if order.is_paid and order.status == 'cancelled':
+        messages.info(
+            request,
+            f"Order #{order.id} was already cancelled, but your payment arrived. "
+            f"Please contact us for a refund."
+        )
+    elif order.is_paid:
+        messages.success(
+            request,
+            f"Payment received via {order.get_payment_method_display()}! "
+            f"Order #{order.id} confirmed. "
+            f"Transaction ID: {order.transaction_id}"
+        )
+    elif order.payment_status == 'pending':
+        messages.info(
+            request,
+            f"We are checking your payment for Order #{order.id}. "
+            f"You don't need to pay again."
+        )
+    elif order.needs_payment:
+        messages.error(
+            request,
+            "The payment was not completed. You can try again."
+        )
+        return redirect('payment_simulate', order_id=order.id)
+
+    return redirect('order_tracking')
+
 
 # ---------------------------------------------------------------
 # Table reservation — conflict-free booking
@@ -578,55 +708,163 @@ def book_reservation(request):
     table_id = request.POST.get('table_id')
     date = request.POST.get('date')
     slot_start = request.POST.get('slot_start')
-    slot_end = request.POST.get('slot_end')
+    slot_end = dict(settings.BOOKING_SLOTS).get(slot_start)
     party_size = request.POST.get('party_size') or 2
 
-    if not (table_id and date and slot_start and slot_end):
-        messages.error(request, "Please pick a date and time slot before booking.")
+    if not (table_id and date and slot_end):
+        messages.error(
+            request,
+            "Please pick a date and time slot before booking."
+        )
         return redirect('reservation')
+
+    # No bookings in the past
+    from datetime import datetime
+    from django.utils import timezone
+
+    try:
+        selected_date = datetime.strptime(
+            date,
+            "%Y-%m-%d"
+        ).date()
+
+        selected_time = datetime.strptime(
+            slot_start,
+            "%H:%M"
+        ).time()
+
+    except ValueError:
+        messages.error(
+            request,
+            "Invalid reservation date or time."
+        )
+        return redirect("reservation")
+
+    try:
+        party_size = int(party_size)
+    except ValueError:
+        party_size = 0
+
+    if party_size < 1:
+        messages.error(request, "Please choose a valid party size.")
+        return redirect("reservation")
+
+    current_date = timezone.localdate()
+    current_time = timezone.localtime().time()
+
+    if selected_date < current_date:
+        messages.error(
+            request,
+            "You cannot book a table for a past date."
+        )
+        return redirect("reservation")
+
+    if (
+        selected_date == current_date
+        and selected_time <= current_time
+    ):
+        messages.error(
+            request,
+            "You cannot book a table for a past time."
+        )
+        return redirect("reservation")
 
     try:
         with transaction.atomic():
-            # Lock the table row so no other request can book it at the same
-            # instant — this is what makes the booking conflict-free.
-            table = RestaurantTable.objects.select_for_update().get(id=table_id)
 
-            already_booked = Reservation.objects.select_for_update().filter(
-                table=table, date=date, slot_start=slot_start, status__in=['pending', 'confirmed']
-            ).exists()
+            # Lock the table row
+            table = RestaurantTable.objects.select_for_update().get(
+                id=table_id
+            )
+
+            # The party must fit at the table
+            if party_size > table.capacity:
+                messages.error(
+                    request,
+                    f"{table.label} seats only {table.capacity} people. "
+                    f"Please choose a bigger table."
+                )
+                return redirect("reservation")
+
+            # Limit of active reservations per user per day
+            user_reservation_count = Reservation.objects.filter(
+                customer=request.user,
+                date=selected_date,
+                status__in=["pending", "confirmed"]
+            ).count()
+
+            if user_reservation_count >= settings.MAX_BOOKINGS_PER_DAY:
+                messages.error(
+                    request,
+                    f"You can have a maximum of {settings.MAX_BOOKINGS_PER_DAY} "
+                    f"active table reservations per day."
+                )
+                return redirect("reservation")
+
+            # Check whether the table is already booked
+            already_booked = (
+                Reservation.objects.select_for_update()
+                .filter(
+                    table=table,
+                    date=selected_date,
+                    slot_start=selected_time,
+                )
+                .exclude(status="cancelled")
+                .exists()
+            )
 
             if already_booked:
                 messages.error(
                     request,
-                    f"Sorry — {table.label} was just booked for that slot by someone else. "
-                    f"Please pick another slot or table."
+                    f"Sorry — {table.label} was just booked for that slot "
+                    f"by someone else. Please pick another slot or table."
                 )
                 return redirect('reservation')
 
             Reservation.objects.create(
                 customer=request.user,
                 table=table,
-                date=date,
-                slot_start=slot_start,
+                date=selected_date,
+                slot_start=selected_time,
                 slot_end=slot_end,
                 party_size=party_size,
             )
-            _notify_customer(
-    request.user,
-    f"DineSmart — Booking request received for {table.label}",
-    f"Hi {request.user.first_name or request.user.username},\n\n"
-    f"We've received your table booking request:\n"
-    f"{table.label} on {date} at {slot_start} for {party_size} people.\n\n"
-    f"Status: Pending — our staff will confirm it shortly.\n\n"
-    f"— DineSmart",
-)
-            messages.success(
-                request,
-                f"Booking request sent for {table.label} on {date} at {slot_start}. "
-                f"You'll see it as Pending until the restaurant confirms it."
-            )
+
     except RestaurantTable.DoesNotExist:
-        messages.error(request, "Selected table was not found.")
+        messages.error(
+            request,
+            "Selected table was not found."
+        )
+
+    except IntegrityError:
+        # The database guard caught a double booking
+        messages.error(
+            request,
+            "Sorry — that slot was just booked by someone else. "
+            "Please pick another slot or table."
+        )
+
+    else:
+        # After the transaction, so a slow mail server doesn't keep the table locked
+        email_sent = _notify_customer(
+            request.user,
+            f"DineSmart — Booking request received for {table.label}",
+            f"Hi {request.user.first_name or request.user.username},\n\n"
+            f"We've received your table booking request:\n"
+            f"{table.label} on {selected_date} at {selected_time} "
+            f"for {party_size} people.\n\n"
+            f"Status: Pending — our staff will confirm it shortly.\n\n"
+            f"— DineSmart",
+        )
+
+        text = (
+            f"Booking request sent for {table.label} on {selected_date} "
+            f"at {selected_time}. You'll see it as Pending until "
+            f"the restaurant confirms it."
+        )
+        if email_sent:
+            text += " We have also sent you an email."
+        messages.success(request, text)
 
     return redirect('reservation')
 @login_required
@@ -639,17 +877,16 @@ def cancel_reservation(request, reservation_id):
     )
 
     # Customer can cancel only pending or confirmed reservations
-    if reservation.status not in ["pending", "confirmed"]:
+    cancelled = Reservation.objects.filter(
+        id=reservation.id, status__in=["pending", "confirmed"]
+    ).update(status="cancelled", active_slot=None)
+    if not cancelled:
         messages.error(
             request,
             "This reservation can no longer be cancelled."
         )
         return redirect("reservation")
 
-    reservation.status = "cancelled"
-    reservation.save(update_fields=["status"])
-
-    # Send cancellation email
     _notify_customer(
         request.user,
         f"DineSmart — Reservation #{reservation.id} Cancelled",
@@ -669,6 +906,141 @@ def cancel_reservation(request, reservation_id):
 
     return redirect("reservation")
 
+
+
+# ---------------------------------------------------------------
+# Special events: request -> staff call -> admin sets price and confirms
+# ---------------------------------------------------------------
+def plan_event(request):
+    """Anyone can read the page; sending a request needs a login."""
+    form = None
+    if request.user.is_authenticated:
+        my_profile = CustomerProfile.objects.filter(user=request.user).first()
+        form = EventRequestForm(
+            request.POST or None,
+            initial={'phone': my_profile.phone if my_profile else ''},
+        )
+
+        if request.method == 'POST' and form.is_valid():
+            open_events = request.user.event_requests.filter(
+                status__in=EventRequest.OPEN_STATUSES, date__gte=timezone.localdate()
+            )
+            if open_events.count() >= settings.EVENT_MAX_OPEN_REQUESTS:
+                messages.error(
+                    request,
+                    f"You already have {settings.EVENT_MAX_OPEN_REQUESTS} requests waiting. "
+                    f"We will call you about them soon."
+                )
+                return redirect(reverse('profile') + '#events')
+
+            with transaction.atomic():
+                if my_profile is None:
+                    CustomerProfile.objects.create(
+                        user=request.user, phone=form.cleaned_data['phone']
+                    )
+                event = form.save(commit=False)
+                event.customer = request.user
+                event.save()
+
+            text = (
+                "Your event request has been sent! "
+                "Our admin will contact you as soon as possible to plan the menu and price."
+            )
+            if email_event_status(event):
+                text += " We have also sent you an email."
+            messages.success(request, text)
+            return redirect(reverse('profile') + '#events')
+    elif request.method == 'POST':
+        return redirect(f"{reverse('login')}?next={reverse('plan_event')}")
+
+    return render(request, 'events.html', {'form': form, 'rules': EventRequestForm})
+
+
+@login_required
+@require_POST
+def cancel_event(request, event_id):
+    # One UPDATE with the status in the filter, so a customer can't cancel an
+    # event in the same moment that an admin confirms it
+    cancelled = EventRequest.objects.filter(
+        id=event_id, customer=request.user, status__in=EventRequest.OPEN_STATUSES
+    ).update(status='cancelled')
+    if cancelled:
+        messages.success(request, "Your event request has been cancelled.")
+    else:
+        messages.error(request, "This event can't be cancelled here. Please call us.")
+    return redirect(reverse('profile') + '#events')
+
+
+def email_event_status(event):
+    """Tell the customer about the current status of their event."""
+    text = {
+        'new': (
+            "Thank you for choosing DineSmart for your event! We have received your request.\n\n"
+            f"Our admin will contact you by phone ({event.phone}) as soon as possible to plan the menu, "
+            "decoration and price with you. Nothing is booked until we confirm it."
+        ),
+        'contacted': "Thank you for talking to us about your event. We are preparing the final price.",
+        'confirmed': f"Your event is confirmed! The final price is Tk {event.final_price}.",
+        'cancelled': "Your event request has been cancelled. Please call us if you have a question.",
+    }[event.status]
+    return _notify_customer(
+        event.customer,
+        f"DineSmart — Your event request #{event.id}: {event.get_status_display()}",
+        f"Hi {event.customer.first_name or event.customer.username},\n\n"
+        f"{text}\n\n"
+        f"Event: {event.get_event_type_display()}\n"
+        f"Date: {event.date:%d %B %Y}, {event.start_time:%I:%M %p}"
+        f"{f' to {event.end_time:%I:%M %p}' if event.end_time else ''}\n"
+        f"Guests: {event.guests}\n\n"
+        f"— DineSmart",
+    )
+
+
+def staff_update_event(request, event_id, new_status):
+    """Staff may mark a request as contacted. Only an admin sets the price,
+    confirms or cancels."""
+    if not _staff_required(request):
+        return redirect('staff_login')
+
+    back = reverse('staff_dashboard') + '#events'
+    allowed_from = {
+        'contacted': ('new',),
+        'confirmed': ('new', 'contacted'),
+        'cancelled': ('new', 'contacted', 'confirmed'),
+    }
+    if request.method != 'POST' or new_status not in allowed_from:
+        return redirect(back)
+
+    if new_status != 'contacted' and not request.user.has_perm('core.change_eventrequest'):
+        messages.error(request, "Only an admin can confirm or cancel an event.")
+        return redirect(back)
+
+    price = request.POST.get('final_price', '').strip()
+    if new_status == 'confirmed' and not (
+        price.isascii() and price.isdigit() and 0 < int(price[:12]) <= 10_000_000
+    ):
+        messages.error(request, "Please enter the final price in Tk, e.g. 25000.")
+        return redirect(back)
+
+    with transaction.atomic():
+        event = (
+            EventRequest.objects.select_for_update()
+            .filter(id=event_id, status__in=allowed_from[new_status]).first()
+        )
+        if event:
+            event.status = new_status
+            if new_status == 'confirmed':
+                event.final_price = int(price)
+            event.save()
+
+    if event:
+        email_event_status(event)
+        messages.success(request, f"Event #{event.id} marked as {event.get_status_display()}.")
+    else:
+        messages.error(request, "This event was already changed. Please check it again.")
+    return redirect(back)
+
+
 # ---------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------
@@ -676,16 +1048,22 @@ def login_view(request):
     if request.method == 'POST':
         email = request.POST.get('email', '').strip()
         password = request.POST.get('password', '')
-        user = None
         try:
-            username = User.objects.get(email__iexact=email).username
-            user = authenticate(request, username=username, password=password)
-        except User.DoesNotExist:
-            user = None
+            user = authenticate_by_email(request, email, password)
+        except LoginLocked as locked:
+            messages.error(request, str(locked))
+            return render(request, 'login.html')
 
         if user is not None:
             auth_login(request, user)
+            # "Remember me" ticked: stay logged in for 2 weeks (Django default).
+            # Not ticked: log out when the browser is closed.
+            request.session.set_expiry(None if request.POST.get('remember') else 0)
             messages.success(request, f"Welcome back, {user.first_name or user.username}!")
+            # Go back to the page that asked for the login (only on this site)
+            next_url = request.POST.get('next', '')
+            if url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+                return redirect(next_url)
             return redirect('home')
         messages.error(request, "Invalid email or password.")
 
@@ -696,6 +1074,7 @@ def register_view(request):
     if request.method == 'POST':
         full_name = request.POST.get('full_name', '').strip()
         email = request.POST.get('email', '').strip()
+        phone = clean_phone(request.POST.get('phone', ''))
         password = request.POST.get('password', '')
         password2 = request.POST.get('password2', '')
 
@@ -703,13 +1082,27 @@ def register_view(request):
             messages.error(request, "Passwords do not match.")
         elif User.objects.filter(email__iexact=email).exists():
             messages.error(request, "An account with this email already exists.")
+        elif not phone:
+            messages.error(request, "Please enter a valid phone number, e.g. 01712345678.")
         else:
-            user = User.objects.create_user(
-                username=email, email=email, password=password, first_name=full_name
-            )
-            auth_login(request, user)
-            messages.success(request, f"Welcome to DineSmart, {full_name}!")
-            return redirect('home')
+            try:
+               
+                validate_password(
+                    password,
+                    user=User(username=email, email=email, first_name=full_name)
+                )
+            except ValidationError as e:
+                for error in e.messages:
+                    messages.error(request, error)
+            else:
+                with transaction.atomic():
+                    user = User.objects.create_user(
+                        username=email, email=email, password=password, first_name=full_name
+                    )
+                    CustomerProfile.objects.create(user=user, phone=phone)
+                auth_login(request, user)
+                messages.success(request, f"Welcome to DineSmart, {full_name}!")
+                return redirect('home')
 
     return render(request, 'register.html')
 
@@ -717,6 +1110,18 @@ def register_view(request):
 def logout_view(request):
     auth_logout(request)
     return redirect('home')
+
+
+
+# Booking checker for the online server
+
+def run_booking_checker(request, token):
+    secret = settings.CRON_SECRET
+    if not secret or not constant_time_compare(token, secret):
+        raise Http404
+    from django.core.management import call_command
+    call_command('check_reservations', stdout=StringIO(), stderr=StringIO())
+    return HttpResponse("OK", content_type="text/plain")
 
 
 # ---------------------------------------------------------------
@@ -735,33 +1140,60 @@ def chatbot_ask(request):
     message = (data.get('message') or '').strip()
     if not message:
         return JsonResponse({'reply': "Please type a question first."})
+    if len(message) > settings.CHATBOT_MAX_LENGTH:
+        return JsonResponse({'reply': f"Please keep your question under {settings.CHATBOT_MAX_LENGTH} characters."})
+    if chatbot_limit_reached(request):
+        return JsonResponse({'reply': "You're sending messages too fast. Please wait a minute and try again."},
+                            status=429)
 
     from .chatbot import ask_chatbot
     try:
         reply = ask_chatbot(message, user=request.user)
-    except Exception as e:
-        reply = f"Sorry, the AI assistant hit an error: {e}"
+    except Exception:
+        # The real error goes to the server log; the customer sees a simple message.
+        logger.exception("Chatbot failed")
+        reply = "Sorry, the AI assistant is not available right now. Please try again in a few minutes."
 
     return JsonResponse({'reply': reply})
 
 
+def chatbot_limit_reached(request):
+    """Counts questions per user (per IP address for guests) so nobody can use up the free AI limit."""
+    if request.user.is_authenticated:
+        who = f"user-{request.user.pk}"
+    else:
+        forwarded = request.META.get('HTTP_X_FORWARDED_FOR', '')
+        who = forwarded.split(',')[0].strip() or request.META.get('REMOTE_ADDR', '')
+    key = f"chatbot-count-{who}"
+    seconds = settings.CHATBOT_LIMIT_MINUTES * 60
+    cache.add(key, 0, timeout=seconds)
+    try:
+        count = cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, timeout=seconds)
+        count = 1
+    return count > settings.CHATBOT_MAX_MESSAGES
+
+
 # ---------------------------------------------------------------
 # Staff dashboard — custom DineSmart-styled admin panel
-# (separate from the generic Django /admin/) for accepting orders
-# and confirming table reservations.
 # ---------------------------------------------------------------
 def staff_login(request):
     if request.user.is_authenticated and request.user.is_staff:
         return redirect('staff_dashboard')
 
     if request.method == 'POST':
-        username = request.POST.get('username', '').strip()
+        email = request.POST.get('email', '').strip()
         password = request.POST.get('password', '')
-        user = authenticate(request, username=username, password=password)
-        if user is not None and user.is_staff:
+        try:
+            user = authenticate_by_email(request, email, password, staff_only=True)
+        except LoginLocked as locked:
+            messages.error(request, str(locked))
+            return render(request, 'staff_login.html')
+        if user is not None:
             auth_login(request, user)
             return redirect('staff_dashboard')
-        messages.error(request, "Invalid staff credentials.")
+        messages.error(request, "Wrong email or password, or this is not a staff account.")
 
     return render(request, 'staff_login.html')
 
@@ -777,40 +1209,105 @@ def staff_dashboard(request):
 
     pending_orders = (
         Order.objects.filter(status='pending')
-        .select_related('customer')
+        .select_related('customer', 'customer__customer_profile')
         .prefetch_related('items__menu_item')
         .order_by('created_at')
     )
     active_orders = (
-        Order.objects.filter(status__in=['preparing', 'ready'])
-        .select_related('customer')
+        # "confirmed" = paid online, waiting for the kitchen to start
+        Order.objects.filter(status__in=['confirmed', 'preparing', 'ready'])
+        .select_related('customer', 'customer__customer_profile')
         .prefetch_related('items__menu_item')
         .order_by('created_at')
     )
+    kitchen = [
+        (title, [order for order in active_orders if order.status == status])
+        for title, status in (
+            ('To start', 'confirmed'), ('Preparing', 'preparing'), ('Ready', 'ready'),
+        )
+    ]
+    today = timezone.localdate()
     pending_reservations = (
-        Reservation.objects.filter(status='pending')
+        Reservation.objects.filter(status='pending', date__gte=today)
         .select_related('customer', 'table')
         .order_by('date', 'slot_start')
     )
+    # Requests nobody answered before their date passed
+    missed_reservations = (
+        Reservation.objects.filter(status='pending', date__lt=today)
+        .select_related('customer', 'table')
+        .order_by('-date', 'slot_start')
+    )
     upcoming_reservations = (
-        Reservation.objects.filter(status='confirmed')
+        Reservation.objects.filter(status='confirmed', date__gte=today)
         .select_related('customer', 'table')
         .order_by('date', 'slot_start')[:10]
     )
+    events = list(
+        EventRequest.objects.filter(date__gte=today)
+        .exclude(status='cancelled')
+        .select_related('customer', 'customer__customer_profile')
+        .order_by('date', 'start_time')
+    )
+    event_requests = [event for event in events if event.is_open]
+    confirmed_events = [event for event in events if not event.is_open]
+    # Help the admin decide: what else is already planned on that day?
+    for event in event_requests:
+        event.same_day_events = sum(e.date == event.date for e in confirmed_events)
+        event.same_day_tables = Reservation.objects.filter(
+            date=event.date, status='confirmed'
+        ).count()
     menu_items = MenuItem.objects.select_related('category').order_by('category__name', 'name')
 
     return render(request, 'staff_dashboard.html', {
         'pending_orders': pending_orders,
         'active_orders': active_orders,
+        'kitchen': kitchen,
+        'today': today,
         'pending_reservations': pending_reservations,
+        'missed_reservations': missed_reservations,
         'upcoming_reservations': upcoming_reservations,
+        'event_requests': event_requests,
+        'confirmed_events': confirmed_events,
         'menu_items': menu_items,
+        'menu_per_page': settings.MENU_ITEMS_PER_PAGE,
     })
 
 
-def admin_menu_form(request, item_id=None):
+# ---------------------------------------------------------------
+# Who may do what with the menu:
+#   staff  - see it, and mark a dish as sold out / available
+#   admin  - also add, edit and delete dishes
+# ---------------------------------------------------------------
+def staff_menu_availability(request, item_id):
     if not _staff_required(request):
         return redirect('staff_login')
+    available = request.POST.get('available')
+    item = MenuItem.objects.filter(id=item_id).first()
+    if request.method == 'POST' and item and available in ('0', '1'):
+        item.is_available = available == '1'
+        item.save(update_fields=['is_available'])
+        messages.success(
+            request,
+            f"'{item.name}' is now {'available' if item.is_available else 'sold out'}."
+        )
+    return redirect('staff_dashboard')
+
+
+def _menu_admin_required(request, action):
+    """Returns a redirect if the user may not add/change/delete dishes."""
+    if not _staff_required(request):
+        return redirect('staff_login')
+    if not request.user.has_perm(f'core.{action}_menuitem'):
+        messages.error(request, f"Only an admin can {action} menu items.")
+        return redirect('staff_dashboard')
+    return None
+
+
+def admin_menu_form(request, item_id=None):
+    blocked = _menu_admin_required(request, 'change' if item_id else 'add')
+    if blocked:
+        return blocked
 
     item = MenuItem.objects.filter(id=item_id).first() if item_id else None
     categories = Category.objects.all()
@@ -822,6 +1319,7 @@ def admin_menu_form(request, item_id=None):
         description = request.POST.get('description', '').strip()
         spice_level = request.POST.get('spice_level', '')
         is_available = bool(request.POST.get('is_available'))
+        is_featured = bool(request.POST.get('is_featured'))
         image_url = request.POST.get('image_url', '').strip()
         uploaded_image = request.FILES.get('image')
 
@@ -837,6 +1335,7 @@ def admin_menu_form(request, item_id=None):
             item.description = description
             item.spice_level = spice_level
             item.is_available = is_available
+            item.is_featured = is_featured
             item.image_url = image_url
             if uploaded_image:
                 item.image = uploaded_image
@@ -848,8 +1347,9 @@ def admin_menu_form(request, item_id=None):
 
 
 def admin_menu_delete(request, item_id):
-    if not _staff_required(request):
-        return redirect('staff_login')
+    blocked = _menu_admin_required(request, 'delete')
+    if blocked:
+        return blocked
     if request.method == 'POST':
         item = MenuItem.objects.filter(id=item_id).first()
         if item:
@@ -871,60 +1371,121 @@ def admin_menu_delete(request, item_id):
 
 
 def _notify_customer(user, subject, message):
-    """Send a status-update email to the customer. Uses the console email
-    backend in development, so it prints into the runserver terminal —
-    swap EMAIL_BACKEND in settings.py for real SMTP to actually send it."""
+    """Send an email to the customer. Returns True if it was sent.
+    An email problem (no internet, wrong password) is written to the log
+    and never stops the order or booking itself."""
     if not user.email:
-        return
-    from django.core.mail import send_mail
-    from django.conf import settings
+        return False
     try:
-        send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [user.email], fail_silently=True)
+        send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [user.email])
+        return True
     except Exception:
-        pass
+        logger.exception("Could not send email: %s", subject)
+        return False
+
+
+# Which status an order or booking may move to, and from where. Staff can't
+# skip steps or go back. (An admin can still change anything in /admin/.)
+ORDER_STEPS = {
+    'preparing': ('pending', 'confirmed'),
+    'ready': ('preparing',),
+    'delivered': ('ready',),
+    'cancelled': ('pending', 'confirmed'),
+}
+RESERVATION_STEPS = {
+    'confirmed': ('pending',),
+    'cancelled': ('pending', 'confirmed'),
+    'completed': ('confirmed',),
+}
 
 
 def staff_update_order(request, order_id, new_status):
     if not _staff_required(request):
         return redirect('staff_login')
-    if request.method == 'POST' and new_status in dict(Order.STATUS_CHOICES):
-        order = Order.objects.filter(id=order_id).first()
-        if order:
-            order.status = new_status
-            order.save(update_fields=['status', 'updated_at'])
-            messages.success(request, f"Order #{order.id} marked as {order.get_status_display()}.")
-            _notify_customer(
-                order.customer,
-                f"DineSmart — Order #DS-{order.id} is now {order.get_status_display()}",
-                f"Hi {order.customer.first_name or order.customer.username},\n\n"
-                f"Your order #DS-{order.id} (Tk {order.total:.0f}) is now: {order.get_status_display()}.\n\n"
-                f"Track it anytime at /orders/.\n\n— DineSmart",
+    if request.method != 'POST' or new_status not in ORDER_STEPS:
+        return redirect('staff_dashboard')
+
+    orders = Order.objects.filter(id=order_id, status__in=ORDER_STEPS[new_status])
+    if new_status != 'cancelled':
+        # An online order can't go to the kitchen before it is paid
+        orders = orders.exclude(
+            Q(status='pending') & ~Q(payment_method='cod') & Q(is_paid=False)
+        )
+
+    # One UPDATE with the old status in the filter: if two staff press a
+    # button at the same moment, only the first one changes the order, so
+    # the customer gets one email.
+    changed = orders.update(status=new_status, updated_at=timezone.now())
+
+    order = Order.objects.filter(id=order_id).select_related('customer').first()
+    if not order:
+        return redirect('staff_dashboard')
+    if not changed:
+        if order.needs_payment and new_status != 'cancelled':
+            messages.error(request, f"Order #{order.id} has not been paid yet.")
+        else:
+            messages.info(
+                request,
+                f"Order #{order.id} is already {order.get_status_display()}. "
+                f"Someone else may have changed it."
             )
+        return redirect('staff_dashboard')
+
+    messages.success(request, f"Order #{order.id} marked as {order.get_status_display()}.")
+    _notify_customer(
+        order.customer,
+        f"DineSmart — Order #DS-{order.id} is now {order.get_status_display()}",
+        f"Hi {order.customer.first_name or order.customer.username},\n\n"
+        f"Your order #DS-{order.id} (Tk {order.total:.0f}) is now: {order.get_status_display()}.\n\n"
+        f"Track it anytime at /orders/.\n\n— DineSmart",
+    )
     return redirect('staff_dashboard')
 
 
 def staff_update_reservation(request, reservation_id, new_status):
     if not _staff_required(request):
         return redirect('staff_login')
-    if request.method == 'POST' and new_status in dict(Reservation.STATUS_CHOICES):
-        reservation = Reservation.objects.filter(id=reservation_id).first()
-        if reservation:
-            reservation.status = new_status
-            reservation.save(update_fields=['status'])
-            messages.success(
-                request,
-                f"{reservation.table.label} reservation for {reservation.date} marked as "
-                f"{reservation.get_status_display()}."
-            )
-            _notify_customer(
-                reservation.customer,
-                f"DineSmart — Your table booking is {reservation.get_status_display()}",
-                f"Hi {reservation.customer.first_name or reservation.customer.username},\n\n"
-                f"Your booking for {reservation.table.label} on {reservation.date} at "
-                f"{reservation.slot_start} is now: {reservation.get_status_display()}.\n\n"
-                f"— DineSmart",
-            )
+    if request.method != 'POST' or new_status not in RESERVATION_STEPS:
+        return redirect('staff_dashboard')
+
+    # Same idea as staff_update_order: only the first click counts
+    changed = Reservation.objects.filter(
+        id=reservation_id, status__in=RESERVATION_STEPS[new_status]
+    ).update(
+        status=new_status,
+        active_slot=None if new_status == 'cancelled' else True,
+    )
+
+    reservation = (
+        Reservation.objects.filter(id=reservation_id)
+        .select_related('customer', 'table').first()
+    )
+    if not reservation:
+        return redirect('staff_dashboard')
+    if not changed:
+        messages.info(
+            request,
+            f"This booking is already {reservation.get_status_display().lower()}. "
+            f"Someone else may have changed it."
+        )
+        return redirect('staff_dashboard')
+
+    messages.success(
+        request,
+        f"{reservation.table.label} reservation for {reservation.date} marked as "
+        f"{reservation.get_status_display()}."
+    )
+    _notify_customer(
+        reservation.customer,
+        f"DineSmart — Your table booking is {reservation.get_status_display()}",
+        f"Hi {reservation.customer.first_name or reservation.customer.username},\n\n"
+        f"Your booking for {reservation.table.label} on {reservation.date} at "
+        f"{reservation.slot_start} is now: {reservation.get_status_display()}.\n\n"
+        f"— DineSmart",
+    )
     return redirect('staff_dashboard')
+
+
 def reservation_attendance(request, token):
     """
     Handle YES / NO response from the reservation attendance email.
@@ -932,166 +1493,85 @@ def reservation_attendance(request, token):
     and valid only for a limited time.
     """
 
+    def page(success, message):
+        return render(
+            request,
+            "reservation_attendance.html",
+            {"success": success, "message": message},
+        )
+
     try:
         data = signing.loads(
             token,
             salt="dinesmart-reservation-attendance",
-            max_age=600
+            max_age=settings.ARRIVAL_REPLY_MINUTES * 60
         )
     except signing.BadSignature:
-        return render(
-            request,
-            "reservation_attendance.html",
-            {
-                "success": False,
-                "message": "This attendance link is invalid or has expired."
-            }
-        )
-
-    reservation_id = data.get("reservation_id")
-    action = data.get("action")
+        return page(False, "This attendance link is invalid or has expired.")
 
     reservation = (
         Reservation.objects
         .select_related("customer", "table")
-        .filter(id=reservation_id)
+        .filter(id=data.get("reservation_id"))
         .first()
     )
+    action = data.get("action")
 
     if not reservation:
-        return render(
-            request,
-            "reservation_attendance.html",
-            {
-                "success": False,
-                "message": "Reservation not found."
-            }
-        )
+        return page(False, "Reservation not found.")
 
-    # Already handled
-    if reservation.status != "confirmed":
-        return render(
-            request,
-            "reservation_attendance.html",
-            {
-                "success": False,
-                "message": (
-                    f"This reservation is already "
-                    f"{reservation.get_status_display().lower()}."
-                )
-            }
-        )
+    if action not in ("yes", "no"):
+        return page(False, "Invalid attendance response.")
 
     now = timezone.now()
+    name = reservation.customer.first_name or reservation.customer.username
 
-    # Check 10-minute deadline
-    if reservation.attendance_prompt_sent_at:
-        deadline = reservation.attendance_prompt_sent_at + timedelta(minutes=10)
-
-        if now > deadline:
-            reservation.status = "cancelled"
-            reservation.save(update_fields=["status"])
-
-            if reservation.customer.email:
-                send_mail(
-                    "DineSmart — Reservation Cancelled",
-                    (
-                        f"Hi {reservation.customer.first_name or reservation.customer.username},\n\n"
-                        f"Your reservation for {reservation.table.label} "
-                        f"was automatically cancelled because we did not "
-                        f"receive your arrival confirmation within 10 minutes.\n\n"
-                        f"— DineSmart"
-                    ),
-                    settings.DEFAULT_FROM_EMAIL,
-                    [reservation.customer.email],
-                    fail_silently=True,
-                )
-
-            return render(
-                request,
-                "reservation_attendance.html",
-                {
-                    "success": False,
-                    "message": (
-                        "The 10-minute response period has expired. "
-                        "Your reservation has been cancelled."
-                    )
-                }
-            )
-
-    # Customer says YES
-    if action == "yes":
-
-        reservation.attendance_response = "yes"
-        reservation.attendance_responded_at = now
-        reservation.status = "completed"
-
-        reservation.save(
-            update_fields=[
-                "attendance_response",
-                "attendance_responded_at",
-                "status",
-            ]
-        )
-
-        return render(
-            request,
-            "reservation_attendance.html",
-            {
-                "success": True,
-                "message": (
-                    "Thank you! Your arrival has been confirmed. "
-                    "We hope you enjoy your meal!"
-                )
-            }
-        )
-
-    # Customer says NO
-    elif action == "no":
-
-        reservation.attendance_response = "no"
-        reservation.attendance_responded_at = now
-        reservation.status = "cancelled"
-
-        reservation.save(
-            update_fields=[
-                "attendance_response",
-                "attendance_responded_at",
-                "status",
-            ]
-        )
-
-        if reservation.customer.email:
-            send_mail(
-                "DineSmart — Reservation Cancelled",
-                (
-                    f"Hi {reservation.customer.first_name or reservation.customer.username},\n\n"
-                    f"Your reservation for {reservation.table.label} "
-                    f"has been cancelled as requested.\n\n"
-                    f"Thank you for letting us know.\n\n"
-                    f"— DineSmart"
-                ),
-                settings.DEFAULT_FROM_EMAIL,
-                [reservation.customer.email],
-                fail_silently=True,
-            )
-
-        return render(
-            request,
-            "reservation_attendance.html",
-            {
-                "success": True,
-                "message": (
-                    "Your reservation has been cancelled successfully."
-                )
-            }
-        )
-
-    return render(
-        request,
-        "reservation_attendance.html",
-        {
-            "success": False,
-            "message": "Invalid attendance response."
-        }
+    # Each change below is one UPDATE that only works while the booking is
+    # still confirmed and unanswered. So a double click, or the booking
+    # checker running at the same moment, can't handle it twice.
+    still_open = Reservation.objects.filter(
+        id=reservation.id, status="confirmed", attendance_response=""
     )
+
+    # The answer came too late
+    sent_at = reservation.attendance_prompt_sent_at
+    if sent_at and now > sent_at + timedelta(minutes=settings.ARRIVAL_REPLY_MINUTES):
+        if still_open.update(status="cancelled", active_slot=None):
+            _notify_customer(
+                reservation.customer,
+                "DineSmart — Reservation Cancelled",
+                f"Hi {name},\n\n"
+                f"Your reservation for {reservation.table.label} "
+                f"was automatically cancelled because we did not "
+                f"receive your arrival confirmation within {settings.ARRIVAL_REPLY_MINUTES} minutes.\n\n"
+                f"— DineSmart",
+            )
+            return page(
+                False,
+                f"The {settings.ARRIVAL_REPLY_MINUTES}-minute response period has expired. "
+                "Your reservation has been cancelled."
+            )
+
+    elif action == "yes" and still_open.update(
+        attendance_response="yes", attendance_responded_at=now, status="completed"
+    ):
+        return page(True, "Thank you! Your arrival has been confirmed. We hope you enjoy your meal!")
+
+    elif action == "no" and still_open.update(
+        attendance_response="no", attendance_responded_at=now,
+        status="cancelled", active_slot=None,
+    ):
+        _notify_customer(
+            reservation.customer,
+            "DineSmart — Reservation Cancelled",
+            f"Hi {name},\n\n"
+            f"Your reservation for {reservation.table.label} "
+            f"has been cancelled as requested.\n\n"
+            f"Thank you for letting us know.\n\n"
+            f"— DineSmart",
+        )
+        return page(True, "Your reservation has been cancelled successfully.")
+
+    # Already handled
+    reservation.refresh_from_db()
+    return page(False, f"This reservation is already {reservation.get_status_display().lower()}.")

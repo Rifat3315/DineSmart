@@ -1,0 +1,189 @@
+{% extends "admin/base_site.html" %}
+{% load i18n log dinesmart_admin %}
+
+{% block bodyclass %}{{ block.super }} ds-dashboard{% endblock %}
+{% block nav-breadcrumbs %}{% endblock %}
+{% block content_title %}{% endblock %}
+
+{% block content %}
+{% dashboard_data user as d %}
+
+<div class="ds-top">
+  <div>
+    <h1>Dashboard</h1>
+    <p>{{ d.today|date:"l, j F Y" }}</p>
+  </div>
+  <div class="ds-actions">
+    {% if perms.core.add_menuitem %}<a class="ds-btn ds-btn-main" href="{% url 'admin:core_menuitem_add' %}">Add menu item</a>{% endif %}
+    <a class="ds-btn" href="{% url 'staff_dashboard' %}">Open staff panel</a>
+  </div>
+</div>
+
+<!-- ===================== KEY NUMBERS ===================== -->
+<div class="ds-stats">
+  {% if perms.core.view_order %}
+  <div class="ds-card ds-stat">
+    <span>Sales today</span>
+    <strong>Tk {{ d.today_sales|floatformat:"0g" }}</strong>
+    <small>Yesterday: Tk {{ d.yesterday_sales|floatformat:"0g" }}</small>
+  </div>
+  <div class="ds-card ds-stat">
+    <span>Orders today</span>
+    <strong>{{ d.today_orders }}</strong>
+    <small>Cancelled orders not counted</small>
+  </div>
+  <a class="ds-card ds-stat{% if d.pending_orders %} ds-attention{% endif %}" href="{% url 'admin:core_order_changelist' %}?status__exact=pending">
+    <span>Orders waiting</span>
+    <strong>{{ d.pending_orders }}</strong>
+    <small>Pending, need a reply</small>
+  </a>
+  <a class="ds-card ds-stat{% if d.confirmed_orders %} ds-attention{% endif %}" href="{% url 'admin:core_order_changelist' %}?status__exact=confirmed">
+    <span>Ready to cook</span>
+    <strong>{{ d.confirmed_orders }}</strong>
+    <small>Confirmed, not started yet</small>
+  </a>
+  {% endif %}
+  {% if perms.core.view_reservation %}
+  <a class="ds-card ds-stat{% if d.pending_bookings %} ds-attention{% endif %}" href="{% url 'admin:core_reservation_changelist' %}?status__exact=pending">
+    <span>Booking requests</span>
+    <strong>{{ d.pending_bookings }}</strong>
+    <small>Tables to confirm</small>
+  </a>
+  {% endif %}
+  {% if perms.core.view_eventrequest %}
+  <a class="ds-card ds-stat{% if d.new_events %} ds-attention{% endif %}" href="{% url 'admin:core_eventrequest_changelist' %}?status__exact=new">
+    <span>Event requests</span>
+    <strong>{{ d.new_events }}</strong>
+    <small>Customers to call</small>
+  </a>
+  {% endif %}
+</div>
+
+<div class="ds-grid">
+
+  <div class="ds-main">
+    {% if perms.core.view_order %}
+    {% include "includes/sales_chart.html" %}
+
+    <section class="ds-card">
+      <header><h2>Recent orders</h2><a href="{% url 'admin:core_order_changelist' %}">See all</a></header>
+      {% if d.recent_orders %}
+      <div class="ds-scroll">
+        <table>
+          <thead><tr><th>Order</th><th>Customer</th><th>Placed</th><th>Payment</th><th>Status</th><th class="ds-num">Total</th></tr></thead>
+          <tbody>
+            {% for o in d.recent_orders %}
+            <tr>
+              <td><a href="{% url 'admin:core_order_change' o.id %}">#DS-{{ o.id }}</a></td>
+              <td>{{ o.customer.first_name|default:o.customer.username }}{% if o.customer.customer_profile %}<small>{{ o.customer.customer_profile.phone }}</small>{% endif %}</td>
+              <td>{{ o.created_at|date:"j M, g:i A" }}</td>
+              <td>{{ o.get_payment_method_display }}{% if o.is_paid %}<small>Paid</small>{% endif %}</td>
+              <td><span class="ds-status ds-{{ o.status }}">{{ o.get_status_display }}</span></td>
+              <td class="ds-num">Tk {{ o.total|floatformat:"0g" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="ds-empty">No orders yet. New orders will show up here.</p>{% endif %}
+    </section>
+    {% endif %}
+
+    {% if perms.core.view_reservation %}
+    <section class="ds-card">
+      <header><h2>Upcoming table bookings</h2><a href="{% url 'admin:core_reservation_changelist' %}">See all</a></header>
+      {% if d.upcoming_bookings %}
+      <div class="ds-scroll">
+        <table>
+          <thead><tr><th>Table</th><th>Customer</th><th>Date</th><th>Time</th><th>Status</th><th class="ds-num">Guests</th></tr></thead>
+          <tbody>
+            {% for r in d.upcoming_bookings %}
+            <tr>
+              <td><a href="{% url 'admin:core_reservation_change' r.id %}">{{ r.table.label }}</a></td>
+              <td>{{ r.customer.first_name|default:r.customer.username }}</td>
+              <td>{{ r.date|date:"D, j M" }}</td>
+              <td>{{ r.slot_start|time:"g:i A" }} – {{ r.slot_end|time:"g:i A" }}</td>
+              <td><span class="ds-status ds-{{ r.status }}">{{ r.get_status_display }}</span></td>
+              <td class="ds-num">{{ r.party_size }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="ds-empty">No upcoming bookings.</p>{% endif %}
+    </section>
+    {% endif %}
+
+    <!-- Same links as the default admin home -->
+    <section class="ds-card">
+      <header><h2>Manage</h2></header>
+      {% if app_list %}
+      {% for app in app_list %}
+      <h3>{{ app.name }}</h3>
+      <div class="ds-manage">
+        {% for model in app.models %}
+        <div>
+          {% if model.admin_url %}<a href="{{ model.admin_url }}">{{ model.name }}</a>{% else %}<span>{{ model.name }}</span>{% endif %}
+          {% if model.add_url %}<a class="ds-add" href="{{ model.add_url }}" aria-label="Add to {{ model.name }}">+ Add</a>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% endfor %}
+      {% else %}<p class="ds-empty">{% translate "You don’t have permission to view or edit anything." %}</p>{% endif %}
+    </section>
+  </div>
+
+  <div class="ds-side">
+    {% if perms.core.view_order %}
+    <section class="ds-card">
+      <header><h2>Orders by status</h2><span>All time</span></header>
+      <ul class="ds-meters">
+        {% for s in d.statuses %}
+        <li>
+          <a href="{% url 'admin:core_order_changelist' %}?status__exact={{ s.key }}"><span>{{ s.label }}</span><b>{{ s.count }}</b></a>
+          <div class="ds-track"><div style="width:{{ s.percent|stringformat:'.1f' }}%"></div></div>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+
+    {% include "includes/best_sellers.html" %}
+    {% endif %}
+
+    {% if perms.core.view_review %}
+    <section class="ds-card">
+      <header><h2>Latest reviews</h2><a href="{% url 'admin:core_review_changelist' %}">See all</a></header>
+      {% if d.latest_reviews %}
+      <ul class="ds-reviews">
+        {% for r in d.latest_reviews %}
+        <li>
+          <div><b>{{ r.menu_item.name }}</b><span class="ds-stars" role="img" aria-label="{{ r.rating }} out of 5 stars">{% for i in "12345" %}{% if forloop.counter <= r.rating %}★{% else %}☆{% endif %}{% endfor %}</span></div>
+          {% if r.comment %}<p>{{ r.comment|truncatechars:90 }}</p>{% endif %}
+          <small>{{ r.customer.first_name|default:r.customer.username }}, {{ r.created_at|date:"j M" }}</small>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="ds-empty">No reviews yet.</p>{% endif %}
+    </section>
+    {% endif %}
+
+    <section class="ds-card">
+      <header><h2>My recent actions</h2></header>
+      {% get_admin_log 6 as admin_log for_user user %}
+      {% if admin_log %}
+      <ul class="ds-list">
+        {% for entry in admin_log %}
+        <li>
+          {% if entry.is_deletion or not entry.get_admin_url %}<span>{{ entry.object_repr|truncatechars:38 }}</span>{% else %}<a href="{{ entry.get_admin_url }}">{{ entry.object_repr|truncatechars:38 }}</a>{% endif %}
+          <small>{% if entry.is_addition %}Added{% elif entry.is_deletion %}Deleted{% else %}Changed{% endif %}</small>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="ds-empty">{% translate 'None available' %}</p>{% endif %}
+    </section>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block sidebar %}{% endblock %}

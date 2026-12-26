@@ -1,5 +1,39 @@
 from django.conf import settings
+from django.contrib.staticfiles import finders
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.templatetags.static import static
+from django.utils.text import slugify
+
+
+# ---------------------------------------------------------------
+# Customer profile — extra info Django's built-in User doesn't have
+# ---------------------------------------------------------------
+class CustomerProfile(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="customer_profile"
+    )
+    phone = models.CharField(max_length=20)
+    address = models.CharField(max_length=255, blank=True)
+
+    def __str__(self):
+        return f"{self.user} — {self.phone}"
+
+
+# ---------------------------------------------------------------
+# Wrong passwords per email, to stop people guessing passwords
+# (see accounts.py)
+# ---------------------------------------------------------------
+class LoginAttempt(models.Model):
+    key = models.CharField(max_length=254, unique=True)   # the email, lower case
+    failures = models.PositiveIntegerField(default=0)
+    last_failed_at = models.DateTimeField()
+    locked_until = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return self.key
 
 
 # ---------------------------------------------------------------
@@ -33,6 +67,11 @@ class MenuItem(models.Model):
     image = models.ImageField(upload_to="menu_items/", blank=True, null=True)
     image_url = models.URLField(blank=True, help_text="Used only if no image is uploaded above.")
     is_available = models.BooleanField(default=True)
+    is_featured = models.BooleanField(
+        "popular pick",
+        default=False,
+        help_text="Show this dish first in Popular Dishes on the home page."
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -43,15 +82,34 @@ class MenuItem(models.Model):
 
     @property
     def display_image(self):
-        """Prefer a real uploaded photo; fall back to the placeholder URL."""
+        """
+        Which picture to show for this dish:
+        1. a photo uploaded by staff
+        2. an image URL typed in by staff (loremflickr links are skipped,
+           because they return a random photo on every load)
+        3. our own file in static/img/menu/, named after the dish,
+           e.g. "Kacchi Biryani" -> kacchi-biryani.jpg / .png / .svg
+        """
         if self.image:
             return self.image.url
-        return self.image_url
+        if self.image_url and "loremflickr.com" not in self.image_url:
+            return self.image_url
+        for name in (slugify(self.name), "default-dish"):
+            for ext in ("jpg", "jpeg", "png", "webp", "svg"):
+                path = f"img/menu/{name}.{ext}"
+                if finders.find(path):
+                    return static(path)
+        return ""
 
 
 # ---------------------------------------------------------------
 # Orders
 # ---------------------------------------------------------------
+def default_delivery_fee():
+    """A function, so a new order always uses the number in settings.py now."""
+    return settings.DELIVERY_FEE
+
+
 class Order(models.Model):
 
     STATUS_CHOICES = [
@@ -64,12 +122,19 @@ class Order(models.Model):
     ]
 
     PAYMENT_METHOD_CHOICES = [
-        ("bkash", "bKash"),
-        ("nagad", "Nagad"),
-        ("rocket", "Rocket"),
-        ("card", "Card"),
         ("cod", "Cash on Delivery"),
+        ("sslcommerz", "SSLCommerz"),
+        # No longer offered. Kept so that old orders still show correctly.
+        ("Old orders", [
+            ("bkash", "bKash"),
+            ("nagad", "Nagad"),
+            ("rocket", "Rocket"),
+            ("card", "Card"),
+        ]),
     ]
+
+    # What a customer can choose at checkout
+    CHECKOUT_METHODS = ("cod", "sslcommerz")
 
     PAYMENT_STATUS_CHOICES = [
         ("unpaid", "Unpaid"),
@@ -117,7 +182,7 @@ class Order(models.Model):
     delivery_fee = models.DecimalField(
         max_digits=6,
         decimal_places=2,
-        default=40
+        default=default_delivery_fee
     )
 
     delivery_address = models.CharField(
@@ -142,6 +207,15 @@ class Order(models.Model):
     def total(self):
         return self.subtotal + self.delivery_fee
 
+    @property
+    def needs_payment(self):
+        """An online order that is still waiting for its payment."""
+        return (
+            self.status == "pending"
+            and self.payment_method != "cod"
+            and not self.is_paid
+        )
+
 
 class OrderItem(models.Model):
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
@@ -159,7 +233,7 @@ class OrderItem(models.Model):
 
 # ---------------------------------------------------------------
 # Table Reservation  (Parallel Seat Allocation lives in the view,
-# using select_for_update() + unique_together as a DB-level guard)
+# using select_for_update() + a UniqueConstraint as a DB-level guard)
 # ---------------------------------------------------------------
 class RestaurantTable(models.Model):
     label = models.CharField(max_length=30, unique=True)   # e.g. "Table #5"
@@ -176,6 +250,9 @@ class Reservation(models.Model):
         ("cancelled", "Cancelled"),
         ("completed", "Completed"),
     ]
+
+    # When the "your table is booked in 1 hour" reminder was sent
+    reminder_sent_at = models.DateTimeField(null=True, blank=True)
 
     # No-show / attendance tracking
     attendance_prompt_sent_at = models.DateTimeField(
@@ -221,16 +298,112 @@ class Reservation(models.Model):
         default="pending"
     )
 
+    # True while the booking holds its slot, NULL once it is cancelled.
+    # A unique constraint ignores NULLs, so a cancelled booking no longer
+    # blocks the slot. (MySQL has no conditional unique constraints.)
+    active_slot = models.BooleanField(null=True, default=True, editable=False)
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         # DB-level guard: the same table cannot be double-booked
-        # for the same slot
-        unique_together = ("table", "date", "slot_start")
+        # for the same slot (cancelled bookings don't count)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["table", "date", "slot_start", "active_slot"],
+                name="unique_active_table_slot",
+            )
+        ]
         ordering = ["date", "slot_start"]
 
     def __str__(self):
         return f"{self.table} on {self.date} {self.slot_start}"
+
+    def save(self, *args, **kwargs):
+        # Keep active_slot in step with status, also for
+        # save(update_fields=["status"]).
+        self.active_slot = None if self.status == "cancelled" else True
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = {*kwargs["update_fields"], "active_slot"}
+        super().save(*args, **kwargs)
+
+    def clean(self):
+        # Shows a normal form error in the admin panel instead of a crash.
+        if (
+            self.status != "cancelled"
+            and self.table_id and self.date and self.slot_start
+            and Reservation.objects
+            .filter(table_id=self.table_id, date=self.date, slot_start=self.slot_start)
+            .exclude(status="cancelled")
+            .exclude(pk=self.pk)
+            .exists()
+        ):
+            raise ValidationError("This table is already booked for that date and slot.")
+
+
+# ---------------------------------------------------------------
+# Special events (birthday, corporate...)
+#
+# Not a table booking: guests, menu and price differ every time. So the
+# customer sends a request, staff call them, and an admin sets the final
+# price and confirms.
+# ---------------------------------------------------------------
+class EventRequest(models.Model):
+    TYPE_CHOICES = [
+        ("birthday", "Birthday"),
+        ("anniversary", "Anniversary"),
+        ("wedding", "Wedding or holud"),
+        ("corporate", "Corporate event"),
+        ("other", "Other"),
+    ]
+
+    STATUS_CHOICES = [
+        ("new", "New"),
+        ("contacted", "Contacted"),
+        ("confirmed", "Confirmed"),
+        ("cancelled", "Cancelled"),
+    ]
+
+    OPEN_STATUSES = ("new", "contacted")
+
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="event_requests"
+    )
+    event_type = models.CharField(max_length=20, choices=TYPE_CHOICES)
+    date = models.DateField()
+    start_time = models.TimeField()
+    # Empty only for requests sent before this field existed
+    end_time = models.TimeField(null=True, blank=True)
+    guests = models.PositiveIntegerField()
+    # The number to call about this event; may differ from the profile's
+    phone = models.CharField(max_length=20, blank=True)
+    # No longer asked in the form; kept for older requests
+    budget = models.PositiveIntegerField(null=True, blank=True)
+    details = models.TextField(max_length=1000, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="new")
+    final_price = models.PositiveIntegerField(
+        null=True, blank=True, help_text="In Tk. Needed to confirm the event."
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.get_event_type_display()}, {self.guests} guests, {self.date}"
+
+    @property
+    def is_open(self):
+        return self.status in self.OPEN_STATUSES
+
+    def clean(self):
+        if self.start_time and self.end_time and self.end_time <= self.start_time:
+            raise ValidationError({"end_time": "The end time must be after the start time."})
+        if self.status == "confirmed" and not self.final_price:
+            raise ValidationError({"final_price": "Enter the final price to confirm this event."})
+
 
 # ---------------------------------------------------------------
 # Reviews

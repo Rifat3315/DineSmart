@@ -1,0 +1,32 @@
+{# One event on the staff dashboard. Needs "e". #}
+<article class="st-event">
+  <div class="st-row">
+    <strong>{{ e.get_event_type_display }}, {{ e.guests }} guests</strong>
+    <span class="ds-status {% if e.status == 'confirmed' %}ds-ready{% elif e.status == 'new' %}ds-pending{% else %}ds-confirmed{% endif %}">{{ e.get_status_display }}</span>
+  </div>
+  <div>
+    {{ e.date|date:"D, j M Y" }}, {{ e.start_time|time:"g:i A" }}{% if e.end_time %} – {{ e.end_time|time:"g:i A" }}{% endif %}<br>
+    {{ e.customer.first_name|default:e.customer.username }}{% if e.phone %}, {{ e.phone }}{% elif e.customer.customer_profile %}, {{ e.customer.customer_profile.phone }}{% endif %}
+  </div>
+  {% if e.final_price %}<div>Final price: <strong>Tk {{ e.final_price }}</strong></div>
+  {% elif e.budget %}<div>Budget: Tk {{ e.budget }}</div>{% endif %}
+  {% if e.details %}<div class="st-muted">{{ e.details|linebreaksbr }}</div>{% endif %}
+  {% if e.same_day_events or e.same_day_tables %}
+  <small>Already confirmed that day: {{ e.same_day_events }} event{{ e.same_day_events|pluralize }}, {{ e.same_day_tables }} table booking{{ e.same_day_tables|pluralize }}</small>
+  {% endif %}
+  <div class="st-buttons">
+    {% if e.status == 'new' %}
+    <form method="post" action="{% url 'staff_update_event' e.id 'contacted' %}#events">{% csrf_token %}<button class="st-btn{% if not perms.core.change_eventrequest %} st-go{% endif %}">Mark contacted</button></form>
+    {% endif %}
+    {% if perms.core.change_eventrequest %}
+      {% if e.is_open %}
+      <form class="st-price" method="post" action="{% url 'staff_update_event' e.id 'confirmed' %}#events">
+        {% csrf_token %}
+        <input type="number" name="final_price" min="1" max="10000000" placeholder="Price in Tk" aria-label="Final price in Tk" required>
+        <button class="st-btn st-go">✔ Confirm</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{% url 'staff_update_event' e.id 'cancelled' %}#events" onsubmit="return confirm('Cancel this event?');">{% csrf_token %}<button class="st-btn st-danger">✕ Cancel</button></form>
+    {% endif %}
+  </div>
+</article>

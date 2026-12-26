@@ -8,20 +8,22 @@
   <h2 class="mb-4">Our Menu</h2>
 
   <div class="row g-3 align-items-center mb-4">
-    <div class="col-md-6">
-      <input type="text" id="searchBox" class="form-control" placeholder="Search dishes by name...">
-    </div>
+    <form class="col-md-6" id="searchForm" method="get" action="{% url 'menu' %}" role="search">
+      {% if category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
+      <input type="search" id="searchBox" name="q" value="{{ search }}" class="form-control" placeholder="Search dishes by name..." aria-label="Search dishes by name" autocomplete="off">
+    </form>
     <div class="col-md-6 d-flex gap-2 flex-wrap" id="catPills">
-      <button class="cat-pill active" data-cat="all">All</button>
+      <a class="cat-pill {% if not category %}active{% endif %}" href="?{% if search %}q={{ search|urlencode:'' }}{% endif %}">All</a>
       {% for cat in categories %}
-        <button class="cat-pill" data-cat="{{ cat.name }}">{{ cat.name }}</button>
+        <a class="cat-pill {% if category == cat.slug %}active{% endif %}" href="?category={{ cat.slug }}{% if search %}&amp;q={{ search|urlencode:'' }}{% endif %}">{{ cat.name }}</a>
       {% endfor %}
     </div>
   </div>
 
-  <div class="row g-4" id="menuGrid">
-    {% for item in items %}
-      <div class="col-6 col-md-4 col-lg-3 menu-card-wrap" data-cat="{{ item.category.name }}" data-name="{{ item.name|lower }}">
+  <div id="menuResults">
+    <div class="row g-4">
+      {% for item in page %}
+      <div class="col-6 col-md-4 col-lg-3">
         <div class="dish-card">
           <div class="img-wrap" style="background-image:url('{{ item.display_image }}');background-size:cover;background-position:center;color:transparent;">
             {% if item.spice_level %}<span class="badge-spice" style="color:#fff;">{{ item.get_spice_level_display }}</span>{% endif %}
@@ -36,50 +38,99 @@
             {% else %}
               <div class="small mb-1" style="color:var(--ink-soft);">No reviews yet</div>
             {% endif %}
-            <div class="d-flex justify-content-between align-items-center mt-2">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2">
               <span class="price">Tk {{ item.price|floatformat:0 }}</span>
-              <form method="post" action="{% url 'add_to_cart' item.id %}" class="d-inline">
+              <form method="post" action="{% url 'add_to_cart' item.id %}" class="d-inline" data-add-to-cart>
                 {% csrf_token %}
-                <input type="hidden" name="next" value="{% url 'menu' %}">
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
                 <button type="submit" class="btn btn-sm btn-brick">+ Cart</button>
               </form>
             </div>
           </div>
         </div>
       </div>
-    {% empty %}
-      <p style="color:var(--ink-soft);">No menu items yet. Run <code>python manage.py seed_demo_data</code> to add sample dishes.</p>
-    {% endfor %}
+      {% empty %}
+      <p class="text-center py-5" style="color:var(--ink-soft);">No dishes found.</p>
+      {% endfor %}
+    </div>
+
+    {% if page.has_other_pages %}
+    <nav class="page-numbers" aria-label="Menu pages">
+      {% if page.has_previous %}<a href="?{% if category %}category={{ category|urlencode:'' }}&amp;{% endif %}{% if search %}q={{ search|urlencode:'' }}&amp;{% endif %}page={{ page.previous_page_number }}" aria-label="Previous page">&lsaquo;</a>{% endif %}
+      {% for number in page_numbers %}
+        {% if number == page.number %}<span class="active" aria-current="page">{{ number }}</span>
+        {% elif number == page.paginator.ELLIPSIS %}<span>{{ number }}</span>
+        {% else %}<a href="?{% if category %}category={{ category|urlencode:'' }}&amp;{% endif %}{% if search %}q={{ search|urlencode:'' }}&amp;{% endif %}page={{ number }}" aria-label="Page {{ number }}">{{ number }}</a>{% endif %}
+      {% endfor %}
+      {% if page.has_next %}<a href="?{% if category %}category={{ category|urlencode:'' }}&amp;{% endif %}{% if search %}q={{ search|urlencode:'' }}&amp;{% endif %}page={{ page.next_page_number }}" aria-label="Next page">&rsaquo;</a>{% endif %}
+    </nav>
+    <p class="small text-center mt-2 mb-0" style="color:var(--ink-soft);">Showing {{ page.start_index }}–{{ page.end_index }} of {{ page.paginator.count }} dishes</p>
+    {% endif %}
   </div>
-  <p id="emptyState" class="text-center py-5 d-none" style="color:var(--ink-soft);">No items found.</p>
 </section>
 {% endblock %}
 
 {% block extra_js %}
 <script>
-// Category filter pills
-let activeCat = "all";
-document.querySelectorAll('.cat-pill').forEach(btn=>{
-  btn.addEventListener('click', ()=>{
-    document.querySelectorAll('.cat-pill').forEach(p=>p.classList.remove('active'));
-    btn.classList.add('active');
-    activeCat = btn.dataset.cat;
-    filterCards();
-  });
-});
-document.getElementById('searchBox').addEventListener('input', filterCards);
+// Django makes every page, filter and search result. This script only swaps
+// the new results in, so the page doesn't reload. Without it, the links and
+// the search box work as normal links and a normal form.
+const box = document.getElementById('searchBox');
+let running;
 
-function filterCards(){
-  const q = document.getElementById('searchBox').value.trim().toLowerCase();
-  let visible = 0;
-  document.querySelectorAll('.menu-card-wrap').forEach(card=>{
-    const matchesCat = activeCat === 'all' || card.dataset.cat === activeCat;
-    const matchesQuery = card.dataset.name.includes(q);
-    const show = matchesCat && matchesQuery;
-    card.classList.toggle('d-none', !show);
-    if(show) visible++;
-  });
-  document.getElementById('emptyState').classList.toggle('d-none', visible > 0);
+async function showMenu(url, {scroll = false, remember = true} = {}){
+  running?.abort();
+  running = new AbortController();
+  try{
+    const res = await fetch(url, {signal: running.signal});
+    if(!res.ok) throw new Error(res.status);
+    const page = new DOMParser().parseFromString(await res.text(), 'text/html');
+    for(const id of ['menuResults', 'catPills']){
+      document.getElementById(id).replaceWith(page.getElementById(id));
+    }
+    if(remember) history.pushState(null, '', url);
+    if(scroll) document.getElementById('searchForm').scrollIntoView({block: 'center'});
+  }catch(err){
+    if(err.name !== 'AbortError') location.href = url;
+  }
 }
+
+// Category buttons and page numbers
+document.addEventListener('click', (e)=>{
+  const link = e.target.closest('#catPills a, .page-numbers a');
+  if(!link || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  clearTimeout(typing);
+  const url = new URL(link.href);
+  if(link.closest('#catPills')){      // also use what is typed right now
+    url.searchParams.delete('q');
+    if(box.value.trim()) url.searchParams.set('q', box.value.trim());
+  }
+  showMenu(url, {scroll: Boolean(link.closest('.page-numbers'))});
+});
+
+// Search while typing, inside the chosen category
+let typing;
+function search(){
+  const url = new URL(document.querySelector('#catPills .active').href);
+  url.searchParams.delete('q');
+  if(box.value.trim()) url.searchParams.set('q', box.value.trim());
+  showMenu(url);
+}
+box.addEventListener('input', ()=>{
+  clearTimeout(typing);
+  typing = setTimeout(search, 300);
+});
+document.getElementById('searchForm').addEventListener('submit', (e)=>{
+  e.preventDefault();
+  clearTimeout(typing);
+  search();
+});
+
+// Browser back / forward buttons
+window.addEventListener('popstate', ()=>{
+  box.value = new URLSearchParams(location.search).get('q') || '';
+  showMenu(location.href, {remember: false});
+});
 </script>
 {% endblock %}

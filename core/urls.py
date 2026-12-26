@@ -12,29 +12,26 @@ urlpatterns = [
     path('cart/remove/<int:item_id>/', views.remove_from_cart, name='remove_from_cart'),
     path('cart/checkout/', views.checkout, name='checkout'),
     path('payment/<int:order_id>/', views.payment_simulate, name='payment_simulate'),
+    path('payment/<int:order_id>/result/', views.payment_result, name='payment_result'),
+    path('payment/sslcommerz/<str:result>/', views.payment_callback, name='payment_callback'),
 
     path('reservation/', views.reservation, name='reservation'),
-path('reservation/book/', views.book_reservation, name='book_reservation'),
-path(
-    'reservation/<int:reservation_id>/cancel/',
-    views.cancel_reservation,
-    name='cancel_reservation'
-),
-path(
-    'reservation/attendance/<str:token>/',
-    views.reservation_attendance,
-    name='reservation_attendance'
-),
-    
+    path('reservation/book/', views.book_reservation, name='book_reservation'),
+    path('reservation/<int:reservation_id>/cancel/', views.cancel_reservation, name='cancel_reservation'),
+    path('reservation/attendance/<str:token>/', views.reservation_attendance, name='reservation_attendance'),
+
+    path('events/', views.plan_event, name='plan_event'),
+    path('events/<int:event_id>/cancel/', views.cancel_event, name='cancel_event'),
+    path('staff/event/<int:event_id>/<str:new_status>/', views.staff_update_event, name='staff_update_event'),
 
     path('orders/', views.order_tracking, name='order_tracking'),
-    path(
-    'orders/<int:order_id>/cancel/',
-    views.cancel_order,
-    name='cancel_order'
-),
+    path('orders/<int:order_id>/cancel/', views.cancel_order, name='cancel_order'),
+
+    path('profile/', views.profile, name='profile'),
+    path('reviews/', views.reviews, name='reviews'),
     path('reviews/submit/', views.submit_review, name='submit_review'),
     path('reviews/delete/<int:review_id>/', views.delete_review, name='delete_review'),
+    path('tasks/check-reservations/<str:token>/', views.run_booking_checker, name='run_booking_checker'),
     path('chatbot/ask/', views.chatbot_ask, name='chatbot_ask'),
 
     path('login/', views.login_view, name='login'),
@@ -76,6 +73,7 @@ path(
     path('staff/order/<int:order_id>/<str:new_status>/', views.staff_update_order, name='staff_update_order'),
     path('staff/reservation/<int:reservation_id>/<str:new_status>/', views.staff_update_reservation, name='staff_update_reservation'),
     path('staff/menu/add/', views.admin_menu_form, name='admin_menu_add'),
+    path('staff/menu/<int:item_id>/availability/', views.staff_menu_availability, name='staff_menu_availability'),
     path('staff/menu/<int:item_id>/edit/', views.admin_menu_form, name='admin_menu_edit'),
     path('staff/menu/<int:item_id>/delete/', views.admin_menu_delete, name='admin_menu_delete'),
 ]

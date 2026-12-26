@@ -8,60 +8,25 @@
 
   <div class="row g-4">
     <div class="col-lg-7">
-      {% if order.payment_method == 'card' %}
-        <div class="auth-card">
-          <h5 class="mb-3">💳 Card Payment</h5>
-          <form method="post">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="pay">
-            <div class="mb-3">
-              <label class="form-label">Card Number</label>
-              <input type="text" class="form-control" placeholder="4111 1111 1111 1111" maxlength="19" required>
-            </div>
-            <div class="row g-3 mb-3">
-              <div class="col-6">
-                <label class="form-label">Expiry (MM/YY)</label>
-                <input type="text" class="form-control" placeholder="12/28" maxlength="5" required>
-              </div>
-              <div class="col-6">
-                <label class="form-label">CVV</label>
-                <input type="password" class="form-control" placeholder="123" maxlength="3" required>
-              </div>
-            </div>
-            <div class="mb-4">
-              <label class="form-label">Cardholder Name</label>
-              <input type="text" class="form-control" placeholder="As printed on card" required>
-            </div>
-            <button type="submit" class="btn-brick w-100 mb-2">Pay Tk {{ order.total|floatformat:0 }}</button>
-            <button type="submit" name="action" value="cancel" formnovalidate class="btn btn-outline-ink w-100">Cancel</button>
-          </form>
-        </div>
-
-      {% else %}
-        <div class="auth-card" style="border-top:5px solid {{ brand.color }};">
-          <div class="d-flex align-items-center gap-2 mb-3">
-            <span class="tikka-stamp" style="background:{{ brand.color }};">{{ brand.name|slice:":1" }}</span>
-            <h5 class="mb-0">{{ brand.name }} Payment</h5>
-          </div>
-          <p class="small" style="color:var(--ink-soft);">This is a simulated {{ brand.name }} checkout for demo purposes — no real money moves and no real {{ brand.name }} account is contacted.</p>
-          <form method="post">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="pay">
-            <div class="mb-3">
-              <label class="form-label">{{ brand.name }} Account Number</label>
-              <input type="tel" class="form-control" placeholder="01XXXXXXXXX" pattern="01[0-9]{9}" maxlength="11" required>
-            </div>
-            <div class="mb-4">
-              <label class="form-label">PIN</label>
-              <input type="password" class="form-control" placeholder="Enter your PIN" maxlength="6" required>
-            </div>
-            <button type="submit" class="btn w-100 mb-2" style="background:{{ brand.color }};color:#fff;border:none;padding:.65rem;border-radius:999px;font-weight:600;">
-              Confirm & Pay Tk {{ order.total|floatformat:0 }}
-            </button>
-            <button type="submit" name="action" value="cancel" formnovalidate class="btn btn-outline-ink w-100">Cancel</button>
-          </form>
-        </div>
-      {% endif %}
+      <div class="auth-card">
+        <h5 class="mb-3">Pay with SSLCommerz</h5>
+        {% if demo %}
+          <p class="small" style="color:var(--ink-soft);">
+            <strong>Demo mode:</strong> no real money moves and SSLCommerz is not contacted.
+            Add your SSLCommerz store ID and password to the .env file to use the real payment page.
+          </p>
+        {% else %}
+          <p class="small" style="color:var(--ink-soft);">
+            You will go to the secure SSLCommerz page to choose how to pay,
+            then come back here.
+          </p>
+        {% endif %}
+        <form method="post">
+          {% csrf_token %}
+          <button type="submit" name="action" value="pay" class="btn-brick w-100 mb-2">{% if demo %}Complete demo payment{% else %}Pay{% endif %} Tk {{ order.total|floatformat:0 }}</button>
+          <button type="submit" name="action" value="cancel" class="btn btn-outline-ink w-100">Cancel Order</button>
+        </form>
+      </div>
     </div>
 
     <div class="col-lg-5">
@@ -75,6 +40,10 @@
         <div class="d-flex justify-content-between small mb-2"><span>Delivery Fee</span><span>Tk {{ order.delivery_fee|floatformat:0 }}</span></div>
         <hr>
         <div class="d-flex justify-content-between fw-bold"><span>Total</span><span>Tk {{ order.total|floatformat:0 }}</span></div>
+        {% if order.delivery_address %}
+          <hr>
+          <p class="small mb-0" style="color:var(--ink-soft);">Deliver to: {{ order.delivery_address }}</p>
+        {% endif %}
       </div>
     </div>
   </div>

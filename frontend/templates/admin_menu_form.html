@@ -59,6 +59,11 @@
         <input type="url" name="image_url" class="form-control" value="{{ item.image_url|default:'' }}">
       </div>
 
+      <div class="mb-2 form-check">
+        <input type="checkbox" name="is_featured" class="form-check-input" id="isFeatured" {% if item.is_featured %}checked{% endif %}>
+        <label class="form-check-label" for="isFeatured">Show first in Popular Dishes on the home page</label>
+      </div>
+
       <div class="mb-4 form-check">
         <input type="checkbox" name="is_available" class="form-check-input" id="isAvail" {% if item %}{% if item.is_available %}checked{% endif %}{% else %}checked{% endif %}>
         <label class="form-check-label" for="isAvail">Available on the menu</label>

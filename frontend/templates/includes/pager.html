@@ -1,0 +1,8 @@
+{# Page buttons. Needs "page" from a Paginator. #}
+{% if page.has_other_pages %}
+<nav class="d-flex justify-content-center align-items-center flex-wrap gap-3 mt-4" aria-label="Pages">
+  {% if page.has_previous %}<a class="btn btn-sm btn-outline-ink" href="?page={{ page.previous_page_number }}{{ anchor }}">Newer</a>{% endif %}
+  <span class="small" style="color:var(--ink-soft);">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a class="btn btn-sm btn-outline-ink" href="?page={{ page.next_page_number }}{{ anchor }}">Older</a>{% endif %}
+</nav>
+{% endif %}

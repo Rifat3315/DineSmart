@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}DineSmart — Admin Login{% endblock %}
+{% block title %}DineSmart — Staff Login{% endblock %}
 
 {% block content %}
 <section class="container py-5" style="max-width:440px;">
@@ -20,17 +20,21 @@
     <form method="post" action="{% url 'staff_login' %}">
       {% csrf_token %}
       <div class="mb-3">
-        <label class="form-label">Username</label>
-        <input type="text" name="username" class="form-control" required autofocus>
+        <label class="form-label" for="staffEmail">Email</label>
+        <input type="text" inputmode="email" autocomplete="username" id="staffEmail" name="email" class="form-control" value="{{ request.POST.email }}" required autofocus>
       </div>
       <div class="mb-3">
-        <label class="form-label">Password</label>
-        <input type="password" name="password" class="form-control" required>
+        <label class="form-label" for="staffPassword">Password</label>
+        <div class="password-field">
+          <input type="password" id="staffPassword" autocomplete="current-password" name="password" class="form-control" required>
+          <button type="button" class="password-toggle" data-toggle-password="staffPassword" aria-label="Show password" aria-pressed="false">Show</button>
+        </div>
       </div>
       <button type="submit" class="btn-brick w-100">Login to Dashboard</button>
     </form>
     <p class="text-center small mt-3 mb-0" style="color:var(--ink-soft);">
-      Access is restricted to authorized restaurant staff.
+      Access is restricted to authorized restaurant staff.<br>
+      Are you an admin? <a href="{% url 'admin:login' %}" style="color:var(--brick);font-weight:600;">Admin Login</a>
     </p>
   </div>
 </section>

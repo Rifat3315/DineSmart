@@ -4,6 +4,7 @@ from django.conf import settings
 from django.core import signing
 from django.core.management.base import BaseCommand
 from django.core.mail import send_mail
+from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 
@@ -11,11 +12,13 @@ from core.models import Reservation
 
 
 class Command(BaseCommand):
-    help = "Send reservation attendance emails and cancel no-shows."
+    help = "Send booking reminders and attendance emails, and cancel no-shows."
 
     def handle(self, *args, **options):
 
         now = timezone.localtime()
+
+        self.send_reminders(now)
 
         # ==========================================================
         # 1. SEND ATTENDANCE EMAIL WHEN BOOKING TIME STARTS
@@ -28,6 +31,9 @@ class Command(BaseCommand):
                 attendance_prompt_sent_at__isnull=True,
                 date=now.date(),
                 slot_start__lte=now.time(),
+                # Only while the booking is still going on: a booking that
+                # has already ended gets no "Are you here?" email
+                slot_end__gt=now.time(),
             )
             .select_related("customer", "table")
         )
@@ -37,7 +43,7 @@ class Command(BaseCommand):
             if not reservation.customer.email:
                 continue
 
-            # Create secure YES token
+            # Signed links, so nobody can answer for someone else's booking
             yes_token = signing.dumps(
                 {
                     "reservation_id": reservation.id,
@@ -46,7 +52,6 @@ class Command(BaseCommand):
                 salt="dinesmart-reservation-attendance",
             )
 
-            # Create secure NO token
             no_token = signing.dumps(
                 {
                     "reservation_id": reservation.id,
@@ -79,10 +84,10 @@ class Command(BaseCommand):
                 f"Table: {reservation.table.label}\n"
                 f"Time: {reservation.slot_start.strftime('%I:%M %p')}\n"
                 f"Guests: {reservation.party_size}\n\n"
-                f"Please confirm your arrival within 10 minutes.\n\n"
+                f"Please confirm your arrival within {settings.ARRIVAL_REPLY_MINUTES} minutes.\n\n"
                 f"YES, I'M HERE:\n{yes_url}\n\n"
                 f"I'M NOT COMING:\n{no_url}\n\n"
-                f"If we don't receive a response within 10 minutes, "
+                f"If we don't receive a response within {settings.ARRIVAL_REPLY_MINUTES} minutes, "
                 f"your reservation will be automatically cancelled.\n\n"
                 f"— DineSmart"
             )
@@ -132,7 +137,7 @@ class Command(BaseCommand):
 
                 <p>
                     Please respond within
-                    <strong>10 minutes</strong>.
+                    <strong>{settings.ARRIVAL_REPLY_MINUTES} minutes</strong>.
                 </p>
 
                 <p>
@@ -165,7 +170,7 @@ class Command(BaseCommand):
                 </p>
 
                 <p style="color:#666;">
-                    If we don't receive a response within 10 minutes,
+                    If we don't receive a response within {settings.ARRIVAL_REPLY_MINUTES} minutes,
                     your reservation will be automatically cancelled.
                 </p>
 
@@ -176,20 +181,30 @@ class Command(BaseCommand):
             </div>
             """
 
-            send_mail(
-                subject,
-                text_message,
-                settings.DEFAULT_FROM_EMAIL,
-                [reservation.customer.email],
-                html_message=html_message,
-                fail_silently=False,
-            )
+            # Claim the booking first, so if the checker runs twice at the
+            # same moment the customer still gets only one email
+            claimed = Reservation.objects.filter(
+                id=reservation.id, attendance_prompt_sent_at__isnull=True
+            ).update(attendance_prompt_sent_at=now)
+            if not claimed:
+                continue
 
-            reservation.attendance_prompt_sent_at = now
-
-            reservation.save(
-                update_fields=["attendance_prompt_sent_at"]
-            )
+            try:
+                send_mail(
+                    subject,
+                    text_message,
+                    settings.DEFAULT_FROM_EMAIL,
+                    [reservation.customer.email],
+                    html_message=html_message,
+                    fail_silently=False,
+                )
+            except Exception as e:
+                # Not sent: try again next time, and don't auto-cancel
+                Reservation.objects.filter(id=reservation.id).update(
+                    attendance_prompt_sent_at=None
+                )
+                self.stderr.write(f"Could not email reservation #{reservation.id}: {e}")
+                continue
 
             self.stdout.write(
                 self.style.SUCCESS(
@@ -198,10 +213,10 @@ class Command(BaseCommand):
             )
 
         # ==========================================================
-        # 2. AUTOMATICALLY CANCEL AFTER 10 MINUTES
+        # 2. AUTOMATICALLY CANCEL WITHOUT AN ANSWER
         # ==========================================================
 
-        deadline = now - timedelta(minutes=10)
+        deadline = now - timedelta(minutes=settings.ARRIVAL_REPLY_MINUTES)
 
         no_shows = (
             Reservation.objects
@@ -216,11 +231,12 @@ class Command(BaseCommand):
 
         for reservation in no_shows:
 
-            reservation.status = "cancelled"
-
-            reservation.save(
-                update_fields=["status"]
-            )
+            # Only if nobody changed it in the meantime
+            cancelled = Reservation.objects.filter(
+                id=reservation.id, status="confirmed", attendance_response=""
+            ).update(status="cancelled", active_slot=None)
+            if not cancelled:
+                continue
 
             if reservation.customer.email:
 
@@ -231,7 +247,7 @@ class Command(BaseCommand):
                         f"Hi {reservation.customer.first_name or reservation.customer.username},\n\n"
                         f"Your reservation for {reservation.table.label} "
                         f"was automatically cancelled because we did not "
-                        f"receive your arrival confirmation within 10 minutes.\n\n"
+                        f"receive your arrival confirmation within {settings.ARRIVAL_REPLY_MINUTES} minutes.\n\n"
                         f"— DineSmart"
                     ),
 
@@ -239,7 +255,7 @@ class Command(BaseCommand):
 
                     [reservation.customer.email],
 
-                    fail_silently=False,
+                    fail_silently=True,
                 )
 
             self.stdout.write(
@@ -248,8 +264,94 @@ class Command(BaseCommand):
                 )
             )
 
-        self.stdout.write(
-            self.style.SUCCESS(
-                "Reservation check completed."
+        # ==========================================================
+        # 3. CLOSE BOOKINGS THAT ENDED WITHOUT ANY CHECK
+        #    (the checker wasn't running then, e.g. the server was off).
+        #    No email: these can be days old.
+        # ==========================================================
+
+        missed = Reservation.objects.filter(
+            Q(date__lt=now.date()) | Q(date=now.date(), slot_end__lte=now.time()),
+            status="confirmed",
+            attendance_prompt_sent_at__isnull=True,
+            attendance_response="",
+        ).update(status="cancelled", active_slot=None)
+
+        if missed:
+            self.stdout.write(
+                self.style.WARNING(
+                    f"{missed} old booking{'s' if missed != 1 else ''} with no answer marked as cancelled."
+                )
             )
+
+        # The background checker runs with verbosity=0, so this line only
+        # shows when you run "python manage.py check_reservations" yourself
+        if options["verbosity"] >= 1:
+            self.stdout.write(
+                self.style.SUCCESS(
+                    "Reservation check completed."
+                )
+            )
+
+    # ==============================================================
+    # REMINDER: one email to each confirmed booking that starts within
+    # REMINDER_MINUTES_BEFORE (1 hour)
+    # ==============================================================
+    def send_reminders(self, now):
+        until = now + timedelta(minutes=settings.REMINDER_MINUTES_BEFORE)
+        if until.date() == now.date():
+            starts_soon = Q(date=now.date(), slot_start__gt=now.time(), slot_start__lte=until.time())
+        else:   # the hour goes past midnight
+            starts_soon = (
+                Q(date=now.date(), slot_start__gt=now.time())
+                | Q(date=until.date(), slot_start__lte=until.time())
+            )
+
+        bookings = (
+            Reservation.objects
+            .filter(starts_soon, status="confirmed", reminder_sent_at__isnull=True)
+            .exclude(customer__email="")
+            .select_related("customer", "table")
         )
+
+        for reservation in bookings:
+
+            # Claim first, so the customer gets one reminder even if the
+            # checker runs twice at the same moment
+            claimed = Reservation.objects.filter(
+                id=reservation.id, reminder_sent_at__isnull=True
+            ).update(reminder_sent_at=timezone.now())
+            if not claimed:
+                continue
+
+            name = reservation.customer.first_name or reservation.customer.username
+            when = reservation.slot_start.strftime("%I:%M %p").lstrip("0")
+            try:
+                send_mail(
+                    f"DineSmart — Reminder: your table at {when} today",
+                    (
+                        f"Hi {name},\n\n"
+                        f"This is a friendly reminder that your table at DineSmart "
+                        f"is booked for today.\n\n"
+                        f"Table: {reservation.table.label}\n"
+                        f"Time: {when} – {reservation.slot_end.strftime('%I:%M %p').lstrip('0')}\n"
+                        f"Guests: {reservation.party_size}\n\n"
+                        f"When your booking starts we will email you to confirm "
+                        f"that you have arrived. Can't come? Please cancel the "
+                        f"booking on the Table Booking page, so others can use the table.\n\n"
+                        f"See you soon!\n"
+                        f"— DineSmart"
+                    ),
+                    settings.DEFAULT_FROM_EMAIL,
+                    [reservation.customer.email],
+                    fail_silently=False,
+                )
+            except Exception as e:
+                # Not sent: try again next minute
+                Reservation.objects.filter(id=reservation.id).update(reminder_sent_at=None)
+                self.stderr.write(f"Could not send reminder for reservation #{reservation.id}: {e}")
+                continue
+
+            self.stdout.write(
+                self.style.SUCCESS(f"Reminder sent for reservation #{reservation.id}")
+            )

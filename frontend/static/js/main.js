@@ -1,8 +1,3 @@
-// Cart badge is now rendered server-side via {{ cart_count }} in base.html
-// (kept as a no-op so old inline calls elsewhere don't break)
-function updateCartCount(){}
-
-
 // ===== Chatbot widget =====
 document.addEventListener('DOMContentLoaded', ()=>{
   const fab = document.getElementById('chatFab');
@@ -11,9 +6,14 @@ document.addEventListener('DOMContentLoaded', ()=>{
   const input = document.getElementById('chatInput');
   const body = document.getElementById('chatBody');
 
-  if(fab){
-    fab.addEventListener('click', ()=> panel.classList.toggle('open'));
-  }
+  // The round button and the "Need help?" label both open the chat
+  [fab, document.getElementById('chatLabel')].forEach(btn=>{
+    if(!btn) return;
+    btn.addEventListener('click', ()=>{
+      panel.classList.toggle('open');
+      if(panel.classList.contains('open')) input.focus();
+    });
+  });
 
   if(form){
     form.addEventListener('submit', async (e)=>{
@@ -55,3 +55,44 @@ function getCookie(name){
   const parts = value.split(`; ${name}=`);
   if(parts.length === 2) return parts.pop().split(';').shift();
 }
+
+
+// ===== Show / hide password (login + register) =====
+document.querySelectorAll('[data-toggle-password]').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    const field = document.getElementById(btn.dataset.togglePassword);
+    const show = field.type === 'password';
+    field.type = show ? 'text' : 'password';
+    btn.textContent = show ? 'Hide' : 'Show';
+    btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    btn.setAttribute('aria-pressed', show);
+  });
+});
+
+
+// ===== "+ Cart" on the home page and the menu: add without reloading =====
+// Listens on the whole page, so it also works for dishes loaded later.
+// If anything fails, the form is sent the normal way instead.
+document.addEventListener('submit', async (e)=>{
+  const form = e.target;
+  if(!form.matches('form[data-add-to-cart]')) return;
+  e.preventDefault();
+  const btn = form.querySelector('button');
+  btn.disabled = true;
+  try{
+    const res = await fetch(form.action, {
+      method: 'POST',
+      headers: {'X-Requested-With': 'XMLHttpRequest'},
+      body: new FormData(form)
+    });
+    if(!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    document.getElementById('cartCount').textContent = data.cart_count;
+    btn.textContent = 'Added ✓';
+    setTimeout(()=>{ btn.textContent = '+ Cart'; }, 1500);
+  }catch(err){
+    form.submit();
+  }finally{
+    btn.disabled = false;
+  }
+});

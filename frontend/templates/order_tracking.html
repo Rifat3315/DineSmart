@@ -63,12 +63,23 @@
                     </span>
                   {% else %}
                     <span style="color:var(--ink-soft);">
-                      — Pending
+                      — {% if order.payment_status == 'pending' %}Being checked{% else %}Pending{% endif %}
                     </span>
                   {% endif %}
                 </span>
               </div>
+
+              {% if order.delivery_address %}
+              <div class="d-flex justify-content-between gap-3 mb-1">
+                <span>Deliver to</span>
+                <span class="text-end" style="overflow-wrap:anywhere;">{{ order.delivery_address }}</span>
+              </div>
+              {% endif %}
             </div>
+
+            {% if order.needs_payment and order.payment_status != 'pending' %}
+              <a href="{% url 'payment_simulate' order.id %}" class="btn btn-sm btn-brick mt-2">Pay Now</a>
+            {% endif %}
 
 
             <!-- CUSTOMER CANCEL ORDER -->
@@ -135,7 +146,6 @@
 
         {% if forloop.first %}
         <div class="col-lg-5">
-         <!--<p style="color:var(--ink-soft);">Status is updated by staff from the Admin Dashboard — reload this page to see the latest.</p> --> 
           <p class="small">Have a question about your order? Ask the AI chatbot in the bottom-right corner — it will fetch order status directly from the database.</p>
         </div>
         {% endif %}

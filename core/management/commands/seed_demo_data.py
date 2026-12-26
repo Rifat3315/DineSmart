@@ -20,25 +20,25 @@ class Command(BaseCommand):
             )
             cat_objs[name] = obj
 
+        # Pictures come from frontend/static/img/menu/ (see MenuItem.display_image)
         items = [
-            ("Kacchi Biryani", "Biryani", 350, "spicy", "https://loremflickr.com/400/300/biryani"),
-            ("Morog Polao", "Biryani", 280, "medium", "https://loremflickr.com/400/300/chickenrice"),
-            ("Chicken Kebab", "Kebab", 280, "medium", "https://loremflickr.com/400/300/kebab,chicken"),
-            ("Seekh Kebab", "Kebab", 220, "spicy", "https://loremflickr.com/400/300/seekhkebab"),
-            ("Beef Rezala", "Curry", 420, "spicy", "https://loremflickr.com/400/300/beefcurry"),
-            ("Prawn Malaikari", "Curry", 450, "mild", "https://loremflickr.com/400/300/prawncurry"),
-            ("Borhani", "Drinks", 60, "", "https://loremflickr.com/400/300/yogurtdrink"),
-            ("Matha", "Drinks", 50, "", "https://loremflickr.com/400/300/lassi"),
-            ("Firni", "Dessert", 90, "", "https://loremflickr.com/400/300/ricepudding"),
+            ("Kacchi Biryani", "Biryani", 350, "spicy"),
+            ("Morog Polao", "Biryani", 280, "medium"),
+            ("Chicken Kebab", "Kebab", 280, "medium"),
+            ("Seekh Kebab", "Kebab", 220, "spicy"),
+            ("Beef Rezala", "Curry", 420, "spicy"),
+            ("Prawn Malaikari", "Curry", 450, "mild"),
+            ("Borhani", "Drinks", 60, ""),
+            ("Matha", "Drinks", 50, ""),
+            ("Firni", "Dessert", 90, ""),
         ]
-        for name, cat, price, spice, img in items:
+        for name, cat, price, spice in items:
             MenuItem.objects.get_or_create(
                 name=name,
                 defaults={
                     "category": cat_objs[cat],
                     "price": price,
                     "spice_level": spice,
-                    "image_url": img,
                 },
             )
 

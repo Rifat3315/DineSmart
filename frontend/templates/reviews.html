@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}DineSmart — Reviews{% endblock %}
+{% block nav_reviews %}active{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <span class="section-eyebrow">What People Say</span>
+  <h2 class="mb-2">Customer Reviews</h2>
+
+  {% if page.object_list %}
+    <p class="mb-4" style="color:var(--ink-soft);">
+      <span style="color:var(--turmeric-deep);">★</span>
+      <strong style="color:var(--ink);">{{ average|floatformat:1 }}</strong> out of 5,
+      from {{ page.paginator.count }} review{{ page.paginator.count|pluralize }}
+    </p>
+    <div class="row g-4">
+      {% for r in page %}
+        {% include "includes/review_card.html" %}
+      {% endfor %}
+    </div>
+    {% include "includes/pager.html" %}
+  {% else %}
+    <p style="color:var(--ink-soft);">No reviews yet.</p>
+  {% endif %}
+
+  <p class="small text-center mt-5 mb-0" style="color:var(--ink-soft);">
+    Want to leave a review? Once your order is delivered, rate your dishes on the
+    <a href="{% url 'order_tracking' %}" style="color:var(--brick);font-weight:600;">Order Tracking</a> page.
+  </p>
+</section>
+{% endblock %}

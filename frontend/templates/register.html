@@ -23,27 +23,34 @@
       {% csrf_token %}
       <div class="row g-3 mb-3">
         <div class="col-md-6">
-          <label class="form-label">Full Name</label>
-          <input type="text" name="full_name" class="form-control" required>
+          <label class="form-label" for="regName">Full Name</label>
+          <input type="text" id="regName" name="full_name" class="form-control" value="{{ request.POST.full_name }}" required>
         </div>
         <div class="col-md-6">
-          <label class="form-label">Phone Number</label>
-          <input type="tel" name="phone" class="form-control" placeholder="01XXXXXXXXX" required>
+          <label class="form-label" for="regPhone">Phone Number</label>
+          <input type="tel" id="regPhone" name="phone" class="form-control" value="{{ request.POST.phone }}" placeholder="01XXXXXXXXX" required>
         </div>
       </div>
       <div class="mb-3">
-        <label class="form-label">Email</label>
-        <input type="email" name="email" class="form-control" required>
+        <label class="form-label" for="regEmail">Email</label>
+        <input type="email" id="regEmail" name="email" class="form-control" value="{{ request.POST.email }}" required>
       </div>
       <div class="row g-3 mb-3">
         <div class="col-md-6">
-          <label class="form-label">Password</label>
-          <input type="password" name="password" class="form-control" required>
+          <label class="form-label" for="regPassword">Password</label>
+          <div class="password-field">
+            <input type="password" id="regPassword" name="password" class="form-control" aria-describedby="regPasswordHelp" required>
+            <button type="button" class="password-toggle" data-toggle-password="regPassword" aria-label="Show password" aria-pressed="false">Show</button>
+          </div>
         </div>
         <div class="col-md-6">
-          <label class="form-label">Confirm Password</label>
-          <input type="password" name="password2" class="form-control" required>
+          <label class="form-label" for="regPassword2">Confirm Password</label>
+          <div class="password-field">
+            <input type="password" id="regPassword2" name="password2" class="form-control" required>
+            <button type="button" class="password-toggle" data-toggle-password="regPassword2" aria-label="Show password" aria-pressed="false">Show</button>
+          </div>
         </div>
+        <div class="col-12 mt-2 small" id="regPasswordHelp" style="color:var(--ink-soft);">At least 8 characters, and not only numbers.</div>
       </div>
       <button type="submit" class="btn-brick w-100">Register</button>
     </form>

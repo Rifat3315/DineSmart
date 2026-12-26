@@ -1,0 +1,132 @@
+/* =========================================================
+   DineSmart staff dashboard (/staff/).
+   Colours, cards, stats and the chart come from admin.css;
+   this file adds the page layout, order cards and bookings.
+   ========================================================= */
+:root{
+  --body-fg:#22343F;
+  --body-loud-color:#003049;
+}
+*{box-sizing:border-box;}
+html{scroll-behavior:smooth;}
+body{
+  margin:0;
+  background:var(--ds-page);
+  color:var(--body-fg);
+  font:400 .9rem/1.5 "Poppins","Hind Siliguri",sans-serif;
+}
+a{color:var(--link-fg);text-decoration:none;}
+:focus-visible{outline:2px solid #F77F00;outline-offset:2px;}
+
+/* Header */
+.st-header{
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  align-items:center;
+  gap:8px 24px;
+  padding:12px 32px;
+  background:#003049;
+  border-bottom:3px solid #F77F00;
+}
+.st-header a{color:#fff;}
+.st-header a:hover{color:#FFB366;}
+.st-brand{display:flex;align-items:center;gap:10px;font-size:1.2rem;font-weight:600;}
+.st-brand img{object-fit:contain;}
+.st-header nav{display:flex;flex-wrap:wrap;gap:4px 22px;}
+
+/* Page: side menu + content */
+.st-shell{display:grid;grid-template-columns:220px minmax(0,1fr);max-width:1480px;margin:0 auto;}
+.st-side{position:sticky;top:0;align-self:start;display:grid;gap:4px;padding:28px 0 28px 20px;}
+.st-side a{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-radius:8px;color:var(--body-fg);font-weight:500;}
+.st-side a:hover{background:var(--ds-track);}
+.st-side b{min-width:24px;padding:1px 7px;border-radius:12px;background:#D62828;color:#fff;font-size:.75rem;text-align:center;}
+#content > section{scroll-margin-top:16px;}
+#content > section + section{margin-top:40px;}
+.ds-dashboard #content .st-title{margin-bottom:14px;font-size:1.2rem;font-weight:600;color:var(--body-loud-color);}
+.ds-dashboard #content .st-title h2{font-size:1.2rem;font-weight:600;}
+.ds-dashboard #content p.ds-card.ds-empty{padding:20px;}
+.ds-card h2, .st-column h3{line-height:1.4;}
+
+.st-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 12px;}
+.st-muted, .st-row small, .st-booking small{color:var(--ds-muted);font-size:.78rem;}
+.st-warn{color:#C22222;font-weight:600;}
+
+/* Messages */
+/* Always on screen, wherever staff are on the page */
+.st-messages{position:fixed;z-index:10;right:20px;bottom:20px;display:grid;gap:8px;width:min(380px,calc(100% - 40px));}
+.st-message{padding:12px 16px;border:1px solid var(--ds-line);border-radius:8px;background:#E2EEF5;box-shadow:0 6px 20px rgba(0,48,73,.18);}
+.st-success{background:#DDF3E2;}
+.st-error{background:#FBE0E0;}
+
+/* Buttons */
+.st-buttons{display:flex;flex-wrap:wrap;gap:8px;}
+.st-btn{
+  display:inline-block;
+  padding:7px 16px;
+  border:1px solid #9FB0BB;
+  border-radius:30px;
+  background:transparent;
+  color:var(--body-fg);
+  font:500 .82rem/1.4 inherit;
+  font-family:inherit;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.st-btn:hover{border-color:var(--body-fg);}
+.st-go{background:#1E7E34;border-color:#1E7E34;color:#fff;}
+.st-go:hover{background:#17642A;}
+.st-danger:hover{border-color:#D62828;color:#C22222;}
+
+/* Order cards */
+.st-orders{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px;}
+.st-order{display:flex;flex-direction:column;gap:6px;padding:16px;background:var(--ds-card);border:1px solid var(--ds-line);border-radius:10px;overflow-wrap:anywhere;}
+.st-order li{display:flex;justify-content:space-between;gap:12px;}
+.ds-dashboard #content .st-order ul{margin:4px 0;padding:8px 0;border-block:1px solid var(--ds-line);}
+.st-order .st-buttons{margin-top:auto;padding-top:8px;}
+.st-order .st-buttons form{flex:1;}
+.st-order .st-btn{width:100%;}
+
+/* Kitchen board */
+.st-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start;}
+.st-column{display:grid;gap:12px;padding:14px;border-radius:12px;background:var(--ds-track);}
+.ds-dashboard #content .st-column h3{display:flex;justify-content:space-between;font-size:.95rem;font-weight:600;color:var(--body-loud-color);}
+
+/* Bookings */
+.st-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;}
+.st-booking{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--ds-line);}
+.st-booking:last-child{border-bottom:none;}
+.st-booking small{display:block;}
+
+/* Menu table */
+.st-dish{display:flex;align-items:center;gap:12px;font-weight:500;}
+.st-dish img{width:44px;height:44px;object-fit:cover;border-radius:8px;}
+.st-actions{display:flex;justify-content:flex-end;gap:8px;}
+#menuSearch{width:min(280px,100%);padding:9px 16px;border:1px solid #9FB0BB;border-radius:30px;font:400 .85rem/1.4 "Poppins",sans-serif;background:#fff;}
+[hidden]{display:none !important;}
+
+@media (max-width:1000px){
+  .st-shell{grid-template-columns:minmax(0,1fr);}
+  .st-side{z-index:5;display:flex;overflow-x:auto;padding:8px 14px;background:var(--ds-card);border-bottom:1px solid var(--ds-line);}
+  .st-side a{gap:8px;white-space:nowrap;}
+  #content > section{scroll-margin-top:72px;}
+  .st-board, .st-two{grid-template-columns:minmax(0,1fr);}
+}
+@media (max-width:600px){
+  .st-header{padding:10px 14px;}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto;}
+}
+
+/* Events */
+.st-event{display:grid;gap:8px;padding:14px 0;border-bottom:1px solid var(--ds-line);overflow-wrap:anywhere;}
+.st-event:last-child{border-bottom:none;}
+.st-event small{color:var(--ds-muted);font-size:.78rem;}
+.st-price{display:flex;flex-wrap:wrap;gap:8px;}
+.st-price input{width:130px;padding:6px 14px;border:1px solid #9FB0BB;border-radius:30px;background:#fff;font:400 .82rem/1.4 "Poppins",sans-serif;}
+
+/* Page numbers under the menu table */
+.st-pages{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;}
+.st-pages:not(:empty){margin-top:18px;}
+.st-pages [aria-current]{background:#003049;border-color:#003049;color:#fff;}

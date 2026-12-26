@@ -1,0 +1,9 @@
+{# Needs "d" from dashboard_data (templatetags/dinesmart_admin.py) #}
+<section class="ds-card">
+  <header><h2>Best sellers</h2><span>All time</span></header>
+  {% if d.top_dishes %}
+  <ol class="ds-list">
+    {% for t in d.top_dishes %}<li><span>{{ t.menu_item__name }}</span><b>{{ t.sold }} sold</b></li>{% endfor %}
+  </ol>
+  {% else %}<p class="ds-empty">Nothing sold yet.</p>{% endif %}
+</section>

@@ -1,0 +1,26 @@
+{# Needs "d" from dashboard_data (templatetags/dinesmart_admin.py) #}
+<section class="ds-card">
+  <header><h2>Sales, last 7 days</h2><span>Total Tk {{ d.week_total|floatformat:"0g" }}</span></header>
+  <div class="ds-chart" role="img" aria-label="Sales per day for the last 7 days. The table below has the numbers.">
+    {% for row in d.week %}
+    <div class="ds-col">
+      <div class="ds-tip"><b>Tk {{ row.total|floatformat:"0g" }}</b>{{ row.orders }} order{{ row.orders|pluralize }}</div>
+      <div class="ds-plot">
+        <div class="ds-bar" style="height:{% if row.total %}max({{ row.percent|stringformat:'.1f' }}%, 3px){% else %}0{% endif %}">
+          {% if row.percent == 100 %}<em>Tk {{ row.total|floatformat:"0g" }}</em>{% endif %}
+        </div>
+      </div>
+      <span>{% if forloop.last %}Today{% else %}{{ row.day|date:"D j" }}{% endif %}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <details>
+    <summary>Show as table</summary>
+    <table>
+      <thead><tr><th>Day</th><th class="ds-num">Orders</th><th class="ds-num">Sales</th></tr></thead>
+      <tbody>
+        {% for row in d.week %}<tr><td>{{ row.day|date:"D, j M" }}</td><td class="ds-num">{{ row.orders }}</td><td class="ds-num">Tk {{ row.total|floatformat:"0g" }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </details>
+</section>

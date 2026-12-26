@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}DineSmart — My Profile{% endblock %}
+{% block nav_profile %}active{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <span class="section-eyebrow">My Account</span>
+  <h2 class="mb-4">My Profile</h2>
+
+  <div class="row g-4">
+
+    <!-- ===================== MY DETAILS ===================== -->
+    <div class="col-lg-5">
+      <div class="auth-card">
+        <h5 class="mb-3">My Details</h5>
+        <form method="post" action="{% url 'profile' %}">
+          {% csrf_token %}
+          <div class="mb-3">
+            <label class="form-label" for="profileName">Full Name</label>
+            <input type="text" class="form-control" id="profileName" name="full_name" value="{{ form.full_name }}" maxlength="150" autocomplete="name" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="profileEmail">Email</label>
+            <input type="email" class="form-control" id="profileEmail" value="{{ user.email }}" aria-describedby="profileEmailHelp" disabled>
+            <div class="small mt-1" id="profileEmailHelp" style="color:var(--ink-soft);">You log in with this email, so it can't be changed here.</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="profilePhone">Phone Number</label>
+            <input type="tel" class="form-control" id="profilePhone" name="phone" value="{{ form.phone }}" placeholder="01XXXXXXXXX" autocomplete="tel" required>
+          </div>
+          <div class="mb-4">
+            <label class="form-label" for="profileAddress">Delivery Address</label>
+            <textarea class="form-control" id="profileAddress" name="address" rows="3" maxlength="255" placeholder="House, road, area" aria-describedby="profileAddressHelp" autocomplete="street-address">{{ form.address }}</textarea>
+            <div class="small mt-1" id="profileAddressHelp" style="color:var(--ink-soft);">Filled in for you at checkout.</div>
+          </div>
+          <button type="submit" class="btn-brick w-100">Save Changes</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- ===================== PREVIOUS ORDERS ===================== -->
+    <div class="col-lg-7" id="orders">
+      {% if events %}
+      <h5 class="mb-3" id="events">My Events</h5>
+      <div class="d-flex flex-column gap-3 mb-5">
+        {% for event in events %}
+          <details class="order-row">
+            <summary>
+              <span>
+                <strong>{{ event.get_event_type_display }}</strong>, {{ event.guests }} guests
+                <span class="small d-block" style="color:var(--ink-soft);">{{ event.date|date:"j M Y" }}, {{ event.start_time|time:"g:i A" }}{% if event.end_time %} – {{ event.end_time|time:"g:i A" }}{% endif %}</span>
+              </span>
+              <span class="badge" style="{% if event.status == 'cancelled' %}background:var(--brick);{% elif event.status == 'confirmed' %}background:var(--leaf-deep);{% else %}background:var(--turmeric);color:var(--ink);{% endif %}">{{ event.get_status_display }}</span>
+              {% if event.final_price %}<strong>Tk {{ event.final_price }}</strong>{% endif %}
+            </summary>
+            <div class="order-row-body">
+              {% if event.status == 'new' %}<p class="mb-2">We will call you soon to plan the menu and price.</p>
+              {% elif event.status == 'contacted' %}<p class="mb-2">We have talked to you and are preparing the final price.</p>
+              {% elif event.status == 'confirmed' %}<p class="mb-2">Your event is confirmed. To change something, please call us.</p>{% endif %}
+              <div style="color:var(--ink-soft);">
+                {% if event.budget %}Your budget: Tk {{ event.budget }}<br>{% endif %}
+                {% if event.details %}Your wishes: {{ event.details|linebreaksbr }}{% endif %}
+              </div>
+              {% if event.is_open %}
+              <form method="post" action="{% url 'cancel_event' event.id %}" class="mt-2" onsubmit="return confirm('Cancel this event request?');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm btn-danger">Cancel Request</button>
+              </form>
+              {% endif %}
+            </div>
+          </details>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <h5 class="mb-3">My Orders{% if page.paginator.count %} ({{ page.paginator.count }}){% endif %}</h5>
+      <div class="d-flex flex-column gap-3">
+        {% for order in page %}
+          <details class="order-row">
+            <summary>
+              <span>
+                <strong>#DS-{{ order.id }}</strong>
+                <span class="small d-block" style="color:var(--ink-soft);">{{ order.created_at|date:"j M Y, g:i A" }}</span>
+              </span>
+              <span class="badge" style="{% if order.status == 'cancelled' %}background:var(--brick);{% elif order.status == 'delivered' %}background:var(--leaf-deep);{% else %}background:var(--turmeric);color:var(--ink);{% endif %}">{{ order.get_status_display }}</span>
+              <strong>Tk {{ order.total|floatformat:0 }}</strong>
+            </summary>
+            <div class="order-row-body">
+              {% for line in order.items.all %}
+                <div class="d-flex justify-content-between mb-1">
+                  <span>{{ line.menu_item.name }} x{{ line.quantity }}</span>
+                  <span>Tk {{ line.line_total|floatformat:0 }}</span>
+                </div>
+              {% endfor %}
+              <div class="d-flex justify-content-between mb-2">
+                <span>Delivery Fee</span>
+                <span>Tk {{ order.delivery_fee|floatformat:0 }}</span>
+              </div>
+              <div style="color:var(--ink-soft);">
+                Payment: {{ order.get_payment_method_display }}{% if order.is_paid %}, paid{% endif %}
+                {% if order.delivery_address %}<br>Address: {{ order.delivery_address }}{% endif %}
+              </div>
+              {% if order.needs_payment and order.payment_status != 'pending' %}
+                <a href="{% url 'payment_simulate' order.id %}" class="btn btn-sm btn-brick mt-2">Pay Now</a>
+              {% endif %}
+            </div>
+          </details>
+        {% empty %}
+          <p style="color:var(--ink-soft);">
+            You haven't ordered anything yet.
+            <a href="{% url 'menu' %}" style="color:var(--brick);font-weight:600;">See the menu</a>
+          </p>
+        {% endfor %}
+      </div>
+      {% include "includes/pager.html" with anchor="#orders" %}
+    </div>
+
+  </div>
+</section>
+{% endblock %}

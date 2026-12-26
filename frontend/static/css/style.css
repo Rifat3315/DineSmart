@@ -296,10 +296,7 @@ a{color:inherit;text-decoration:none;}
 }
 label.form-label{font-weight:600;font-size:.85rem;}
 
-/* ---------- Chatbot floating widget ---------- */
-/* ================================
-   DineSmart AI Chatbot
-================================ */
+/* ---------- AI chatbot ---------- */
 
 /* Floating button + AI label */
 .chat-fab-wrapper{
@@ -339,7 +336,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* Green online dot */
 .ai-dot{
     width:7px;
     height:7px;
@@ -379,7 +375,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
         box-shadow .2s ease;
 }
 
-/* Hover effect */
 .chat-fab:hover{
     transform:scale(1.08);
 
@@ -416,7 +411,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* When chatbot is opened */
 .chat-panel.open{
     display:flex;
 }
@@ -432,7 +426,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* AI title */
 .chat-title{
     display:flex;
 
@@ -442,7 +435,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* Robot icon */
 .chat-ai-icon{
     width:38px;
     height:38px;
@@ -460,7 +452,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* Title */
 .chat-title strong{
     display:block;
 
@@ -468,7 +459,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* Subtitle */
 .chat-title small{
     color:var(--turmeric);
 
@@ -496,7 +486,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* Online green dot */
 .status-dot{
     width:7px;
     height:7px;
@@ -519,7 +508,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* Common message */
 .chat-msg{
     margin-bottom:.7rem;
 
@@ -531,13 +519,11 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* AI message */
 .chat-msg.bot{
     background:var(--paper-dim);
 }
 
 
-/* User message */
 .chat-msg.user{
     background:var(--turmeric);
 
@@ -553,7 +539,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* Input box */
 .chat-input input{
     flex:1;
 
@@ -567,13 +552,11 @@ label.form-label{font-weight:600;font-size:.85rem;}
 }
 
 
-/* Remove input outline */
 .chat-input input:focus{
     outline:none;
 }
 
 
-/* Send button */
 .chat-input button{
     border:none;
 
@@ -585,17 +568,6 @@ label.form-label{font-weight:600;font-size:.85rem;}
 
     cursor:pointer;
 }
-.chat-panel.open{display:flex;}
-.chat-head{background:var(--ink);color:var(--paper);padding:.9rem 1rem;font-family:var(--font-display);}
-.chat-head small{color:var(--turmeric);display:block;font-size:.7rem;}
-.chat-body{flex:1;padding:.9rem;overflow-y:auto;font-size:.88rem;}
-.chat-msg{margin-bottom:.7rem;max-width:85%;padding:.5rem .75rem;border-radius:10px;}
-.chat-msg.bot{background:var(--paper-dim);}
-.chat-msg.user{background:var(--turmeric);margin-left:auto;color:var(--ink);}
-.chat-input{display:flex;border-top:1px solid var(--line);}
-.chat-input input{flex:1;border:none;padding:.7rem;background:transparent;font-family:var(--font-body);}
-.chat-input input:focus{outline:none;}
-.chat-input button{border:none;background:var(--brick);color:var(--paper);padding:0 1rem;}
 
 /* ---------- Footer ---------- */
 .ds-footer{background:var(--ink);color:var(--paper-dim);padding:3rem 0 1.5rem;margin-top:5rem;}
@@ -604,17 +576,11 @@ label.form-label{font-weight:600;font-size:.85rem;}
 .ds-footer a:hover{color:var(--turmeric);}
 .ds-footer hr{border-color:var(--ink-soft);margin:2rem 0 1rem;}
 
-/* ---------- Utility ---------- */
-.divider-stamp{display:flex;align-items:center;gap:1rem;margin:.5rem 0 2rem;}
-.divider-stamp .rule{flex:1;height:1px;background:var(--line);}
-
 @media (max-width: 576px){
   .hero{padding:3.5rem 0 4rem;text-align:center;}
   .hero p.lead{margin:0 auto;}
 }
-/* ================================
-   Mobile Chatbot
-================================ */
+/* AI chatbot on phones */
 
 @media (max-width:576px){
 
@@ -693,3 +659,112 @@ label.form-label{font-weight:600;font-size:.85rem;}
     display: block;
     margin: 0 auto;
 }
+
+/* ---------- Show / hide password (login + register) ---------- */
+.password-field{
+    position:relative;
+}
+.password-field .form-control{
+    padding-right:4rem;
+}
+.password-toggle{
+    position:absolute;
+    top:0;
+    right:0;
+    height:100%;
+    padding:0 .8rem;
+    border:none;
+    background:transparent;
+    color:var(--ink-soft);
+    font-size:.78rem;
+    font-weight:600;
+}
+.password-toggle:hover{
+    color:var(--brick);
+}
+/* Edge draws its own eye icon — hide it so there is only one */
+.password-field input::-ms-reveal{
+    display:none;
+}
+
+/* ---------- "Need help?" label opens the chat too ---------- */
+button.chat-ai-label{
+    font-family:var(--font-body);
+    cursor:pointer;
+}
+button.chat-ai-label:hover{
+    border-color:var(--brick);
+    color:var(--brick);
+}
+/* Short text on phones, so it doesn't cover the page */
+@media (max-width:576px){
+    .chat-ai-label-more{display:none;}
+}
+
+/* ---------- My Profile: previous orders ---------- */
+.order-row{
+    background:#fff;
+    border:1px solid var(--line);
+    border-radius:var(--radius-card);
+}
+.order-row summary{
+    display:flex;
+    flex-wrap:wrap;
+    justify-content:space-between;
+    align-items:center;
+    gap:.25rem 1rem;
+    padding:.9rem 1.1rem;
+    cursor:pointer;
+    list-style:none;
+}
+.order-row summary::-webkit-details-marker{display:none;}
+.order-row summary::after{
+    content:"Details";
+    font-size:.8rem;
+    font-weight:600;
+    color:var(--brick);
+}
+.order-row[open] summary::after{content:"Hide";}
+.order-row-body{
+    padding:.9rem 1.1rem;
+    border-top:1px solid var(--line);
+    font-size:.88rem;
+    overflow-wrap:anywhere;
+}
+
+/* Hide the label while the chat is open */
+.chat-fab-wrapper:has(+ .chat-panel.open) .chat-ai-label{
+    visibility:hidden;
+}
+
+/* Without this the input is too wide and pushes the Send button out */
+.chat-input input{
+    min-width:0;
+}
+
+.footer-admin li + li{
+    margin-top:.5rem;
+}
+
+/* ---------- Page numbers (menu) ---------- */
+.page-numbers{
+    display:flex;
+    flex-wrap:wrap;
+    justify-content:center;
+    gap:.5rem;
+    margin-top:2.5rem;
+}
+.page-numbers a,
+.page-numbers span{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    min-width:42px;
+    height:42px;
+    padding:0 .5rem;
+    border-radius:50px;
+    font-weight:600;
+}
+.page-numbers a{border:1.5px solid var(--line);}
+.page-numbers a:hover{border-color:var(--ink);}
+.page-numbers .active{background:var(--ink);color:var(--paper);}
