@@ -1,0 +1,10 @@
+{# One event package on the staff dashboard, as a small form. "p" is None for a new one. #}
+<form class="st-package" method="post" action="{% if p %}{% url 'staff_save_package' p.id %}{% else %}{% url 'staff_add_package' %}{% endif %}#packages">
+  {% csrf_token %}
+  <label>Name<input name="name" maxlength="50" value="{{ p.name|default:'' }}" required></label>
+  <label>Tk / person<input type="number" name="price_per_person" min="1" max="100000" value="{{ p.price_per_person|default:'' }}" required></label>
+  <label class="st-wide">Dishes<input name="includes" maxlength="300" value="{{ p.includes|default:'' }}" placeholder="Kacchi Biryani, Borhani, Firni" required></label>
+  <label class="st-check"><input type="checkbox" name="is_popular"{% if p.is_popular %} checked{% endif %}> Most popular</label>
+  <label class="st-check"><input type="checkbox" name="is_active"{% if not p or p.is_active %} checked{% endif %}> Show</label>
+  <button class="st-btn st-go">{% if p %}Save{% else %}Add{% endif %}</button>
+</form>

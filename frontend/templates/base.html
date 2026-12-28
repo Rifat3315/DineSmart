@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="{% static 'css/style.css' %}">
 {% block extra_css %}{% endblock %}
 </head>
-<body>
+<body data-stock-url="{% url 'menu_stock' %}" data-stock-refresh="{{ stock_refresh_seconds }}">
 {% csrf_token %}
 
 <nav class="ds-navbar">

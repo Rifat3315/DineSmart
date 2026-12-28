@@ -22,6 +22,11 @@ class Command(BaseCommand):
             except OSError as error:
                 self.stderr.write(f"Could not download {path}: {error}")
                 continue
+            if path.endswith((".css", ".js")):
+                # The ".map" file these lines point to is not downloaded,
+                # and collectstatic stops when it can't find it.
+                lines = data.decode("utf-8").splitlines(keepends=True)
+                data = "".join(line for line in lines if "sourceMappingURL=" not in line).encode("utf-8")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
             self.stdout.write(self.style.SUCCESS(f"Saved: {path}"))

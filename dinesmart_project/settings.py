@@ -27,10 +27,9 @@ DEBUG = os.environ.get('DEBUG', '0') == '1'
 # Secret part of the link that runs the booking checker online (see README)
 CRON_SECRET = os.environ.get('CRON_SECRET', '')
 
-ALLOWED_HOSTS = [
-    'dinesmart-19qm.onrender.com',
-    'localhost',
-    '127.0.0.1',
+# The online address comes from .env, e.g. ALLOWED_HOSTS=yourname.pythonanywhere.com
+ALLOWED_HOSTS = ['localhost', '127.0.0.1'] + [
+    host.strip() for host in os.environ.get('ALLOWED_HOSTS', '').split(',') if host.strip()
 ]
 
 
@@ -168,6 +167,8 @@ MEDIA_ROOT = BASE_DIR / 'media'
 # ---------------------------------------------------------------
 # Email (Gmail SMTP): order, booking and password reset emails.
 # The Gmail address and its app password are in .env.
+# SEND_EMAILS=0 in .env (or no Gmail password) turns Gmail off: the emails
+# are then only printed in the terminal, e.g. while testing.
 # ---------------------------------------------------------------
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 
@@ -178,6 +179,8 @@ EMAIL_TIMEOUT = 20  # seconds; don't keep the customer waiting if Gmail is slow
 
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD')
+if os.environ.get('SEND_EMAILS', '1') == '0' or not (EMAIL_HOST_USER and EMAIL_HOST_PASSWORD):
+    EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 
 DEFAULT_FROM_EMAIL = os.environ.get(
     'DEFAULT_FROM_EMAIL',
@@ -188,6 +191,11 @@ SITE_URL = os.environ.get(
     'SITE_URL',
     'http://127.0.0.1:8000'
 )
+
+# The online site uses https: trust forms posted from it, and let the
+# hosting proxy tell Django that the visitor came over https.
+CSRF_TRUSTED_ORIGINS = [SITE_URL] if SITE_URL.startswith('https://') else []
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Where @login_required sends visitors who are not logged in
 LOGIN_URL = 'login'
@@ -211,6 +219,11 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # ---- Charges (Tk) ----
 DELIVERY_FEE = 40
+
+# ---- Cart and stock ----
+DEFAULT_STOCK = 50          # a new dish starts with this many portions
+CART_MAX_PER_ITEM = 50      # most of one dish per order, when its stock is unlimited
+STOCK_REFRESH_SECONDS = 30  # open menu pages check the stock again this often
 
 # ---- How many things a page shows ----
 POPULAR_DISHES_ON_HOME = 8
@@ -249,6 +262,10 @@ EVENT_FIRST_HOUR = 12       # earliest start: 12 PM
 EVENT_LAST_HOUR = 20        # latest start: 8 PM
 EVENT_CLOSING_HOUR = 23     # everything ends by 11 PM
 EVENT_MAX_OPEN_REQUESTS = 3 # per customer, against spam
+EVENT_ADVANCE_PERCENT = 30  # paid online after the admin sets the price
+EVENT_ADVANCE_HOURS = 24    # not paid in time -> request cancelled
+EVENT_REFUND_PERCENT = 15   # of the advance, when cancelled early enough ...
+EVENT_REFUND_HOURS = 24     # ... i.e. more than this many hours before the event
 
 # ---- Files from the internet ----
 # "python manage.py download_offline_files" saves a copy of each one in

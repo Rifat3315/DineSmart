@@ -5,6 +5,7 @@ from . import views
 urlpatterns = [
     path('', views.home, name='home'),
     path('menu/', views.menu, name='menu'),
+    path('menu/stock/', views.menu_stock, name='menu_stock'),
 
     path('cart/', views.cart_view, name='cart'),
     path('cart/add/<int:item_id>/', views.add_to_cart, name='add_to_cart'),
@@ -22,6 +23,7 @@ urlpatterns = [
 
     path('events/', views.plan_event, name='plan_event'),
     path('events/<int:event_id>/cancel/', views.cancel_event, name='cancel_event'),
+    path('events/<int:event_id>/pay-advance/', views.pay_event_advance, name='pay_event_advance'),
     path('staff/event/<int:event_id>/<str:new_status>/', views.staff_update_event, name='staff_update_event'),
 
     path('orders/', views.order_tracking, name='order_tracking'),
@@ -74,6 +76,9 @@ urlpatterns = [
     path('staff/reservation/<int:reservation_id>/<str:new_status>/', views.staff_update_reservation, name='staff_update_reservation'),
     path('staff/menu/add/', views.admin_menu_form, name='admin_menu_add'),
     path('staff/menu/<int:item_id>/availability/', views.staff_menu_availability, name='staff_menu_availability'),
+    path('staff/menu/<int:item_id>/stock/', views.staff_update_stock, name='staff_update_stock'),
+    path('staff/packages/add/', views.staff_save_package, name='staff_add_package'),
+    path('staff/packages/<int:package_id>/save/', views.staff_save_package, name='staff_save_package'),
     path('staff/menu/<int:item_id>/edit/', views.admin_menu_form, name='admin_menu_edit'),
     path('staff/menu/<int:item_id>/delete/', views.admin_menu_delete, name='admin_menu_delete'),
 ]

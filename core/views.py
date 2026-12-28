@@ -8,7 +8,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Avg, Count, OuterRef, ProtectedError, Q, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django.http import Http404, HttpResponse, JsonResponse
 from django.utils.crypto import constant_time_compare
@@ -29,7 +29,7 @@ from . import payments
 from .accounts import LoginLocked, authenticate_by_email, clean_phone
 from .forms import EventRequestForm
 from .models import (
-    Category, CustomerProfile, EventRequest, MenuItem, Order, OrderItem, Reservation,
+    Category, CustomerProfile, EventPackage, EventRequest, MenuItem, Order, OrderItem, Reservation,
     RestaurantTable, Review,
 )
 
@@ -46,12 +46,18 @@ def popular_dishes():
     2. then the best sellers, without cancelled orders
     3. dishes nobody has ordered yet fill what is left
     """
+    # Ratings as subqueries: joining reviews here would count each sale twice
+    reviews = Review.objects.filter(menu_item=OuterRef('pk')).values('menu_item')
     return (
         MenuItem.objects.filter(is_available=True)
         .select_related('category')
         .annotate(sold=Coalesce(
             Sum('orderitem__quantity', filter=~Q(orderitem__order__status='cancelled')), 0
         ))
+        .annotate(
+            avg_rating=Subquery(reviews.annotate(a=Avg('rating')).values('a')),
+            review_count=Coalesce(Subquery(reviews.annotate(c=Count('id')).values('c')), 0),
+        )
         .order_by('-is_featured', '-sold', 'category__display_order', 'name')[:settings.POPULAR_DISHES_ON_HOME]
     )
 
@@ -67,7 +73,6 @@ def home(request):
 
 def reviews(request):
     """All customer reviews, newest first."""
-    from django.db.models import Avg
 
     all_reviews = (
         Review.objects.select_related('customer', 'menu_item').order_by('-created_at', '-id')
@@ -116,20 +121,20 @@ def profile(request):
     )
     return render(request, 'profile.html', {
         'form': form,
-        'events': request.user.event_requests.all(),
+        'events': request.user.event_requests.select_related('package'),
+        'refund_hours': settings.EVENT_REFUND_HOURS,
         'page': Paginator(orders, settings.ORDERS_PER_PAGE).get_page(request.GET.get('page')),
     })
 
 
 def menu(request):
     """The full menu, page by page, with category filter and search."""
-    from django.db.models import Avg, Count
 
+    # Sold out dishes are shown too (greyed out), after the ones you can order
     items = (
-        MenuItem.objects.filter(is_available=True)
-        .select_related('category')
+        MenuItem.objects.select_related('category')
         .annotate(avg_rating=Avg('reviews__rating'), review_count=Count('reviews'))
-        .order_by('category__display_order', 'category__name', 'name', 'id')
+        .order_by('-is_available', 'category__display_order', 'category__name', 'name', 'id')
     )
 
     search = request.GET.get('q', '').strip()
@@ -146,6 +151,15 @@ def menu(request):
         'page_numbers': page.paginator.get_elided_page_range(page.number, on_each_side=1, on_ends=1),
         'search': search,
         'category': category,
+    })
+
+
+def menu_stock(request):
+    """Stock of every dish as JSON. Open menu pages ask for it every
+    STOCK_REFRESH_SECONDS, so a change by the staff shows up without a reload."""
+    return JsonResponse({
+        str(item_id): {'stock': stock, 'available': available}
+        for item_id, stock, available in MenuItem.objects.values_list('id', 'stock', 'is_available')
     })
 
 
@@ -274,7 +288,11 @@ def cart_view(request):
         qty = cart[str(mi.id)]
         line_total = mi.price * qty
         subtotal += line_total
-        cart_items.append({'item': mi, 'qty': qty, 'line_total': line_total})
+        cart_items.append({
+            'item': mi, 'qty': qty, 'line_total': line_total,
+            'at_limit': qty >= mi.cart_limit,
+            'too_many': mi.stock is not None and qty > mi.stock,
+        })
 
     delivery_fee = Decimal(settings.DELIVERY_FEE) if cart_items else Decimal('0')
     total = subtotal + delivery_fee
@@ -303,23 +321,41 @@ def cart_view(request):
 
 
 def add_to_cart(request, item_id):
-    if request.method == 'POST':
-        cart = request.session.get('cart', {})
-        key = str(item_id)
-        cart[key] = cart.get(key, 0) + 1
-        request.session['cart'] = cart
-        request.session.modified = True
-
-        # The home page adds dishes with fetch() (see main.js), without a reload
-        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-            return JsonResponse({'cart_count': sum(cart.values())})
-
-        messages.success(request, "Added to cart.")
-
     next_url = request.POST.get('next', '')
-    if url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+        next_url = reverse('cart')
+    if request.method != 'POST':
         return redirect(next_url)
-    return redirect('cart')
+
+    cart = request.session.get('cart', {})
+    key = str(item_id)
+    item = MenuItem.objects.filter(id=item_id).first()
+    # The home page and the menu add dishes with fetch() (see main.js), without a reload
+    quiet = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+
+    # Not more than is in stock (or CART_MAX_PER_ITEM for unlimited dishes).
+    # The cart doesn't hold the food for anyone: checkout() checks again.
+    problem = None
+    if not item or not item.is_available:
+        problem = "Sorry, this dish is sold out."
+    elif cart.get(key, 0) >= item.cart_limit:
+        if item.stock is not None:
+            problem = f"Sorry, only {item.stock} {item.name} left."
+        else:
+            problem = f"You can order up to {item.cart_limit} {item.name} at a time."
+    if problem:
+        if quiet:
+            return JsonResponse({'error': problem, 'cart_count': sum(cart.values())}, status=409)
+        messages.error(request, problem)
+        return redirect(next_url)
+
+    cart[key] = cart.get(key, 0) + 1
+    request.session['cart'] = cart
+    request.session.modified = True
+    if quiet:
+        return JsonResponse({'cart_count': sum(cart.values())})
+    messages.success(request, "Added to cart.")
+    return redirect(next_url)
 
 
 def decrease_cart_item(request, item_id):
@@ -408,29 +444,55 @@ def checkout(request):
         )
         return redirect('cart')
 
-    with transaction.atomic():
+    try:
+        with transaction.atomic():
+            # Lock the dishes (in id order, so two orders never wait on each
+            # other) and check the stock again: someone may have just bought it
+            dishes = list(MenuItem.objects.select_for_update().filter(id__in=ids).order_by('id'))
+            short = [mi for mi in dishes if mi.stock is not None and cart[str(mi.id)] > mi.stock]
+            if short:
+                raise NotEnoughStock(short)
 
-        if phone:
-            CustomerProfile.objects.create(user=request.user, phone=phone)
+            if phone:
+                CustomerProfile.objects.create(user=request.user, phone=phone)
 
-        CustomerProfile.objects.filter(
-            user=request.user, address=''
-        ).update(address=delivery_address)
+            CustomerProfile.objects.filter(
+                user=request.user, address=''
+            ).update(address=delivery_address)
 
-        order = Order.objects.create(
-            customer=request.user,
-            payment_method=payment_method,
-            delivery_address=delivery_address,
-        )
-
-        for mi in MenuItem.objects.filter(id__in=ids):
-
-            OrderItem.objects.create(
-                order=order,
-                menu_item=mi,
-                quantity=cart[str(mi.id)],
-                unit_price=mi.price,
+            order = Order.objects.create(
+                customer=request.user,
+                payment_method=payment_method,
+                delivery_address=delivery_address,
             )
+
+            for mi in dishes:
+                quantity = cart[str(mi.id)]
+                OrderItem.objects.create(
+                    order=order,
+                    menu_item=mi,
+                    quantity=quantity,
+                    unit_price=mi.price,
+                )
+                if mi.stock is not None:
+                    mi.stock -= quantity
+                    mi.save(update_fields=['stock'])
+
+    except NotEnoughStock as e:
+        # Lower the cart to what is left, and let the customer check it
+        for mi in e.dishes:
+            if mi.stock:
+                cart[str(mi.id)] = mi.stock
+            else:
+                cart.pop(str(mi.id))
+        request.session['cart'] = cart
+        request.session.modified = True
+        left = ", ".join(f"{mi.stock} {mi.name}" for mi in e.dishes)
+        messages.error(
+            request,
+            f"Sorry, only {left} left now. We changed your cart, please check it and order again."
+        )
+        return redirect('cart')
 
 
     request.session['cart'] = {}
@@ -505,9 +567,28 @@ def cancel_order(request, order_id):
     if not cancelled:
         messages.error(request, "This order can no longer be cancelled.")
         return redirect("order_tracking")
+    _return_stock(order.id)
 
     messages.success(request, f"Order #{order.id} has been cancelled successfully.")
     return redirect("order_tracking")
+
+
+class NotEnoughStock(Exception):
+    def __init__(self, dishes):
+        self.dishes = dishes
+
+
+def _return_stock(order_id):
+    """A cancelled order gives its dishes back to the stock."""
+    with transaction.atomic():
+        for line in OrderItem.objects.filter(order_id=order_id).order_by('menu_item_id'):
+            dish = MenuItem.objects.select_for_update().get(id=line.menu_item_id)
+            if dish.stock is None:
+                continue
+            if dish.stock == 0:
+                dish.is_available = True
+            dish.stock += line.quantity
+            dish.save(update_fields=['stock', 'is_available'])
 
 
 # Online payment with SSLCommerz (see payments.py for how it works)
@@ -532,9 +613,10 @@ def payment_simulate(request, order_id):
 
         if request.POST.get('action') != 'pay':
             # Not if the payment arrived in the meantime
-            Order.objects.filter(id=order.id, status='pending', is_paid=False).update(
+            if Order.objects.filter(id=order.id, status='pending', is_paid=False).update(
                 status='cancelled', updated_at=timezone.now()
-            )
+            ):
+                _return_stock(order.id)
             messages.info(
                 request,
                 "Payment cancelled — your order was not placed."
@@ -590,25 +672,40 @@ def payment_callback(request, result):
     if result == 'ipn':
         return HttpResponse("OK")
 
-    order_id = payments.order_id_from(request.POST.get('tran_id'))
+    tran_id = request.POST.get('tran_id')
+    event_id = payments.event_id_from(tran_id)
+    if event_id is not None:
+        return _event_payment_result(request, event_id)
+    order_id = payments.order_id_from(tran_id)
     if order_id is None:
         return redirect('order_tracking')
     return redirect('payment_result', order_id=order_id)
 
 
 def _confirm_payment(val_id):
-    """Check a payment with SSLCommerz, then mark its order as paid."""
+    """Check a payment with SSLCommerz, then mark its order (or event advance) as paid."""
     data = payments.validate(val_id)
     if not data:
         return
 
-    order = Order.objects.filter(id=payments.order_id_from(data.get('tran_id'))).first()
     try:
         amount = Decimal(str(data.get('amount')))
     except ArithmeticError:
         amount = Decimal('0')
     if not amount.is_finite():
         amount = Decimal('0')
+
+    event_id = payments.event_id_from(data.get('tran_id'))
+    if event_id is not None:
+        event = EventRequest.objects.filter(id=event_id).first()
+        if (not event or not event.advance_amount or data.get('currency_type') != 'BDT'
+                or amount < event.advance_amount or str(data.get('risk_level')) == '1'):
+            logger.warning("SSLCommerz payment does not match an event: %s", data.get('tran_id'))
+            return
+        _mark_event_paid(event.id, data['tran_id'])
+        return
+
+    order = Order.objects.filter(id=payments.order_id_from(data.get('tran_id'))).first()
 
     # Nobody may pay Tk 10 for a Tk 1000 order
     if not order or data.get('currency_type') != 'BDT' or amount < order.total:
@@ -953,42 +1050,112 @@ def plan_event(request):
     elif request.method == 'POST':
         return redirect(f"{reverse('login')}?next={reverse('plan_event')}")
 
-    return render(request, 'events.html', {'form': form, 'rules': EventRequestForm})
+    package_data = {
+        str(p.id): {'name': p.name, 'price': p.price_per_person, 'includes': p.includes}
+        for p in (form.packages if form else [])
+    }
+    return render(request, 'events.html', {
+        'form': form, 'rules': EventRequestForm, 'package_data': package_data,
+    })
 
 
 @login_required
 @require_POST
 def cancel_event(request, event_id):
-    # One UPDATE with the status in the filter, so a customer can't cancel an
-    # event in the same moment that an admin confirms it
-    cancelled = EventRequest.objects.filter(
-        id=event_id, customer=request.user, status__in=EventRequest.OPEN_STATUSES
-    ).update(status='cancelled')
-    if cancelled:
-        messages.success(request, "Your event request has been cancelled.")
-    else:
-        messages.error(request, "This event can't be cancelled here. Please call us.")
+    """The customer cancels. Before the advance is paid that costs nothing;
+    after it, the refund rule in settings.py decides what comes back."""
+    with transaction.atomic():
+        # Locked, so the admin or a payment can't change it at the same moment
+        event = (
+            EventRequest.objects.select_for_update()
+            .filter(id=event_id, customer=request.user).first()
+        )
+        if not event or not event.can_cancel:
+            messages.error(request, "This event can't be cancelled here. Please call us.")
+            return redirect(reverse('profile') + '#events')
+        paid = bool(event.advance_paid_at)
+        event.refund_amount = event.refund_if_cancelled_now or None
+        event.status = 'cancelled'
+        event.save()
+
+    text = "Your event has been cancelled."
+    if event.refund_amount:
+        text += f" We will send you Tk {event.refund_amount} back."
+    elif paid:
+        text += f" It was less than {settings.EVENT_REFUND_HOURS} hours before the event, so the advance is not refunded."
+    messages.success(request, text)
+    email_event_status(event)
     return redirect(reverse('profile') + '#events')
 
 
-def email_event_status(event):
+@login_required
+@require_POST
+def pay_event_advance(request, event_id):
+    """Send the customer to SSLCommerz to pay the advance of their event."""
+    event = get_object_or_404(EventRequest, id=event_id, customer=request.user)
+    back = reverse('profile') + '#events'
+    if event.status != 'awaiting_advance' or event.advance_due_at <= timezone.now():
+        messages.error(request, "This advance can't be paid any more.")
+        return redirect(back)
+
+    # Without SSLCommerz keys on a developer laptop: pretend the payment worked
+    if settings.DEBUG and not payments.is_configured():
+        _mark_event_paid(event.id, f"DEMO-{uuid.uuid4().hex[:10]}")
+        return _event_payment_result(request, event.id)
+    if not payments.is_configured():
+        messages.error(request, "Online payment is not available right now.")
+        return redirect(back)
+    try:
+        return redirect(payments.start_event_session(request, event))
+    except payments.PaymentError as e:
+        logger.warning("SSLCommerz session failed for event %s: %s", event.id, e)
+        messages.error(request, "We couldn't open the payment page. Please try again in a moment.")
+        return redirect(back)
+
+
+def _mark_event_paid(event_id, transaction_id):
+    with transaction.atomic():
+        # Locked, because the customer and the IPN can arrive together
+        event = EventRequest.objects.select_for_update().get(id=event_id)
+        if event.advance_paid_at:
+            return
+        event.advance_paid_at = timezone.now()
+        event.advance_transaction_id = transaction_id
+        if event.status == 'awaiting_advance':
+            event.status = 'confirmed'
+        else:
+            # Paid after it was cancelled (e.g. just too late): send it all back
+            event.refund_amount = event.advance_amount
+        event.save()
+    email_event_status(event)
+
+
+def _event_payment_result(request, event_id):
+    event = EventRequest.objects.filter(id=event_id).first()
+    if event and event.advance_paid_at and event.status == 'confirmed':
+        messages.success(request, f"Advance received! Your event #{event.id} is confirmed.")
+    elif event and event.advance_paid_at:
+        messages.info(
+            request,
+            f"Your payment arrived, but event #{event.id} was already cancelled. "
+            f"We will send the advance back."
+        )
+    else:
+        messages.error(request, "The payment was not completed. You can try again from My Profile.")
+    return redirect(reverse('profile') + '#events')
+
+
+def email_event_status(event, text=None):
     """Tell the customer about the current status of their event."""
-    text = {
-        'new': (
-            "Thank you for choosing DineSmart for your event! We have received your request.\n\n"
-            f"Our admin will contact you by phone ({event.phone}) as soon as possible to plan the menu, "
-            "decoration and price with you. Nothing is booked until we confirm it."
-        ),
-        'contacted': "Thank you for talking to us about your event. We are preparing the final price.",
-        'confirmed': f"Your event is confirmed! The final price is Tk {event.final_price}.",
-        'cancelled': "Your event request has been cancelled. Please call us if you have a question.",
-    }[event.status]
+    if text is None:
+        text = _event_status_text(event)
     return _notify_customer(
         event.customer,
         f"DineSmart — Your event request #{event.id}: {event.get_status_display()}",
         f"Hi {event.customer.first_name or event.customer.username},\n\n"
         f"{text}\n\n"
         f"Event: {event.get_event_type_display()}\n"
+        f"Package: {event.package.name if event.package else 'Custom menu'}\n"
         f"Date: {event.date:%d %B %Y}, {event.start_time:%I:%M %p}"
         f"{f' to {event.end_time:%I:%M %p}' if event.end_time else ''}\n"
         f"Guests: {event.guests}\n\n"
@@ -996,27 +1163,60 @@ def email_event_status(event):
     )
 
 
+def _event_status_text(event):
+    if event.status == 'new':
+        return (
+            "Thank you for choosing DineSmart for your event! We have received your request.\n\n"
+            f"Our admin will contact you by phone ({event.phone}) as soon as possible to confirm "
+            "the menu, decoration and price with you. Nothing is booked until we confirm it."
+        )
+    if event.status == 'contacted':
+        return "Thank you for talking to us about your event. We are preparing the final price."
+    if event.status == 'awaiting_advance':
+        due = timezone.localtime(event.advance_due_at)
+        return (
+            f"The final price for your event is Tk {event.final_price}.\n\n"
+            f"To confirm it, please pay the {settings.EVENT_ADVANCE_PERCENT}% advance of "
+            f"Tk {event.advance_amount} from My Profile by {due:%d %B, %I:%M %p}. "
+            f"If it is not paid in time, the request is cancelled automatically."
+        )
+    if event.status == 'confirmed':
+        if event.advance_paid_at:
+            return (
+                f"Your event is confirmed! We received your advance of Tk {event.advance_amount} "
+                f"(transaction {event.advance_transaction_id}).\n\n"
+                f"Final price: Tk {event.final_price}. Please pay the remaining "
+                f"Tk {event.left_to_pay} on the day."
+            )
+        return f"Your event is confirmed! The final price is Tk {event.final_price}."
+    text = "Your event request has been cancelled."
+    if event.refund_amount:
+        text += f" We will send you Tk {event.refund_amount} back."
+    return text + " Please call us if you have a question."
+
+
 def staff_update_event(request, event_id, new_status):
-    """Staff may mark a request as contacted. Only an admin sets the price,
-    confirms or cancels."""
+    """Staff may mark a request as contacted. Only an admin sets the price
+    (which asks the customer for the advance), cancels, or marks a refund as sent."""
     if not _staff_required(request):
         return redirect('staff_login')
 
     back = reverse('staff_dashboard') + '#events'
     allowed_from = {
         'contacted': ('new',),
-        'confirmed': ('new', 'contacted'),
-        'cancelled': ('new', 'contacted', 'confirmed'),
+        'awaiting_advance': ('new', 'contacted'),
+        'cancelled': ('new', 'contacted', 'awaiting_advance', 'confirmed'),
+        'refunded': ('cancelled',),
     }
     if request.method != 'POST' or new_status not in allowed_from:
         return redirect(back)
 
     if new_status != 'contacted' and not request.user.has_perm('core.change_eventrequest'):
-        messages.error(request, "Only an admin can confirm or cancel an event.")
+        messages.error(request, "Only an admin can set the price, cancel or refund an event.")
         return redirect(back)
 
     price = request.POST.get('final_price', '').strip()
-    if new_status == 'confirmed' and not (
+    if new_status == 'awaiting_advance' and not (
         price.isascii() and price.isdigit() and 0 < int(price[:12]) <= 10_000_000
     ):
         messages.error(request, "Please enter the final price in Tk, e.g. 25000.")
@@ -1027,10 +1227,20 @@ def staff_update_event(request, event_id, new_status):
             EventRequest.objects.select_for_update()
             .filter(id=event_id, status__in=allowed_from[new_status]).first()
         )
+        if event and new_status == 'refunded':
+            if event.refund_amount and not event.refunded_at:
+                event.refunded_at = timezone.now()
+                event.save()
+                messages.success(request, f"Refund of Tk {event.refund_amount} for event #{event.id} marked as sent.")
+            return redirect(back)
         if event:
-            event.status = new_status
-            if new_status == 'confirmed':
-                event.final_price = int(price)
+            if new_status == 'awaiting_advance':
+                event.ask_for_advance(int(price))
+            else:
+                if new_status == 'cancelled' and event.advance_paid_at:
+                    # The restaurant cancels: the whole advance goes back
+                    event.refund_amount = event.advance_amount
+                event.status = new_status
             event.save()
 
     if event:
@@ -1251,6 +1461,10 @@ def staff_dashboard(request):
     )
     event_requests = [event for event in events if event.is_open]
     confirmed_events = [event for event in events if not event.is_open]
+    refunds_due = (
+        EventRequest.objects.filter(status='cancelled', refund_amount__gt=0, refunded_at__isnull=True)
+        .select_related('customer', 'customer__customer_profile')
+    )
     # Help the admin decide: what else is already planned on that day?
     for event in event_requests:
         event.same_day_events = sum(e.date == event.date for e in confirmed_events)
@@ -1269,6 +1483,8 @@ def staff_dashboard(request):
         'upcoming_reservations': upcoming_reservations,
         'event_requests': event_requests,
         'confirmed_events': confirmed_events,
+        'refunds_due': refunds_due,
+        'packages': EventPackage.objects.all(),
         'menu_items': menu_items,
         'menu_per_page': settings.MENU_ITEMS_PER_PAGE,
     })
@@ -1285,6 +1501,9 @@ def staff_menu_availability(request, item_id):
     available = request.POST.get('available')
     item = MenuItem.objects.filter(id=item_id).first()
     if request.method == 'POST' and item and available in ('0', '1'):
+        if available == '1' and item.stock == 0:
+            messages.error(request, f"'{item.name}' has 0 left. Please set the stock first.")
+            return redirect('staff_dashboard')
         item.is_available = available == '1'
         item.save(update_fields=['is_available'])
         messages.success(
@@ -1292,6 +1511,79 @@ def staff_menu_availability(request, item_id):
             f"'{item.name}' is now {'available' if item.is_available else 'sold out'}."
         )
     return redirect('staff_dashboard')
+
+
+@require_POST
+def staff_save_package(request, package_id=None):
+    """Staff and admins add or change an event package. Requests already sent
+    keep their own copy of the price, so this never changes them."""
+    if not _staff_required(request):
+        return redirect('staff_login')
+
+    package = get_object_or_404(EventPackage, id=package_id) if package_id else EventPackage()
+    name = request.POST.get('name', '').strip()
+    price = request.POST.get('price_per_person', '').strip()
+    includes = request.POST.get('includes', '').strip()
+
+    if not (name and includes) or len(name) > 50 or len(includes) > 300:
+        messages.error(request, "Please give the package a name and its dishes.")
+        return redirect('staff_dashboard')
+    if not (price.isascii() and price.isdigit() and 0 < int(price) <= 100_000):
+        messages.error(request, "Please enter the price per guest in Tk, e.g. 650.")
+        return redirect('staff_dashboard')
+
+    package.name, package.price_per_person, package.includes = name, int(price), includes
+    package.is_popular = 'is_popular' in request.POST
+    package.is_active = 'is_active' in request.POST
+    if package.pk is None:
+        package.display_order = EventPackage.objects.count()
+    with transaction.atomic():
+        package.save()
+        if package.is_popular:
+            # Only one package is "Most popular"
+            EventPackage.objects.exclude(id=package.id).update(is_popular=False)
+
+    messages.success(request, f"Package '{package.name}' saved.")
+    return redirect('staff_dashboard')
+
+
+@require_POST
+def staff_update_stock(request, item_id):
+    """Staff set how many portions are left: a number, empty for unlimited,
+    or a quick change like -1 / +5."""
+    if not _staff_required(request):
+        return redirect('staff_login')
+    back = 'staff_dashboard'
+
+    with transaction.atomic():
+        # Locked, so a customer's order can't change it at the same moment
+        item = MenuItem.objects.select_for_update().filter(id=item_id).first()
+        if not item:
+            return redirect(back)
+        change = request.POST.get('change', '')
+        text = request.POST.get('stock', '').strip()
+
+        if change in ('-1', '+5'):
+            if item.stock is None:
+                messages.error(request, f"'{item.name}' is unlimited. Type a number first.")
+                return redirect(back)
+            new_stock = max(0, item.stock + int(change))
+        elif text == '':
+            new_stock = None
+        elif text.isascii() and text.isdigit() and int(text) <= 100_000:
+            new_stock = int(text)
+        else:
+            messages.error(request, "Please enter a whole number, or leave it empty for unlimited.")
+            return redirect(back)
+
+        item.stock = new_stock
+        if new_stock != 0:
+            item.is_available = True
+        item.save(update_fields=['stock', 'is_available'])
+
+    left = "unlimited" if new_stock is None else ("sold out" if new_stock == 0 else f"{new_stock} left")
+    messages.success(request, f"'{item.name}': {left}.")
+    return redirect(back)
 
 
 def _menu_admin_required(request, action):
@@ -1322,9 +1614,12 @@ def admin_menu_form(request, item_id=None):
         is_featured = bool(request.POST.get('is_featured'))
         image_url = request.POST.get('image_url', '').strip()
         uploaded_image = request.FILES.get('image')
+        stock = request.POST.get('stock', '').strip()
 
         if not name or not category_id or not price:
             messages.error(request, "Name, category, and price are required.")
+        elif stock and not (stock.isascii() and stock.isdigit() and int(stock) <= 100_000):
+            messages.error(request, "Stock must be a whole number, or empty for unlimited.")
         else:
             if item is None:
                 item = MenuItem(category_id=category_id)
@@ -1335,6 +1630,7 @@ def admin_menu_form(request, item_id=None):
             item.description = description
             item.spice_level = spice_level
             item.is_available = is_available
+            item.stock = int(stock) if stock else None
             item.is_featured = is_featured
             item.image_url = image_url
             if uploaded_image:
@@ -1343,7 +1639,9 @@ def admin_menu_form(request, item_id=None):
             messages.success(request, f"'{item.name}' saved.")
             return redirect('staff_dashboard')
 
-    return render(request, 'admin_menu_form.html', {'item': item, 'categories': categories})
+    return render(request, 'admin_menu_form.html', {
+        'item': item, 'categories': categories, 'default_stock': settings.DEFAULT_STOCK,
+    })
 
 
 def admin_menu_delete(request, item_id):
@@ -1357,9 +1655,9 @@ def admin_menu_delete(request, item_id):
                 name = item.name
                 item.delete()
                 messages.success(request, f"'{name}' deleted.")
-            except Exception:
-                # It's referenced by existing orders/reviews (protected) —
-                # hide it from the menu instead of a hard delete.
+            except ProtectedError:
+                # Past orders point to this dish (on_delete=PROTECT), so
+                # hide it from the menu instead of deleting it.
                 item.is_available = False
                 item.save(update_fields=['is_available'])
                 messages.info(
@@ -1416,6 +1714,8 @@ def staff_update_order(request, order_id, new_status):
     # button at the same moment, only the first one changes the order, so
     # the customer gets one email.
     changed = orders.update(status=new_status, updated_at=timezone.now())
+    if changed and new_status == 'cancelled':
+        _return_stock(order_id)
 
     order = Order.objects.filter(id=order_id).select_related('customer').first()
     if not order:

@@ -6,29 +6,32 @@
   <span class="section-eyebrow">Special Events</span>
   <h2 class="mb-2">Plan Your Event</h2>
   <p class="mb-4" style="color:var(--ink-soft);max-width:640px;">
-    Birthday, anniversary or office party: tell us what you have in mind.
-    We plan the menu with you and then give you a price.
+    Birthday, anniversary or office party: choose a package, tell us the date and guests,
+    and see the price right away.
   </p>
 
-  <div class="row g-4">
+  <div class="row g-4 align-items-start">
     <div class="col-lg-7">
       <div class="auth-card">
         {% if form %}
         <form method="post" action="{% url 'plan_event' %}">
           {% csrf_token %}
           {% for error in form.non_field_errors %}<div class="alert alert-danger py-2">{{ error }}</div>{% endfor %}
-          <p class="small mb-3" style="color:var(--ink-soft);"><span style="color:var(--brick);">*</span> Required</p>
           <div class="row g-3 mb-4">
             {% for field in form %}
-            <div class="{% if field.name == 'details' %}col-12{% else %}col-md-6{% endif %}">
+            <div class="{% if field.name == 'package' or field.name == 'details' %}col-12{% else %}col-md-6{% endif %}"{% if field.name == 'details' %} id="detailsBox"{% endif %}>
               <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} <span style="color:var(--brick);" aria-hidden="true">*</span>{% endif %}</label>
               {{ field }}
               {% for error in field.errors %}<div class="small mt-1" style="color:var(--brick);">{{ error }}</div>{% endfor %}
             </div>
             {% endfor %}
           </div>
-          <button type="submit" class="btn-brick w-100">Send Request</button>
-          <p class="slot-note text-center mt-2 mb-0">Sending a request is free. Nothing is booked until we confirm it with you.</p>
+          <div class="event-estimate" id="estimate" hidden>
+            <div class="d-flex justify-content-between"><span id="estimateLabel"></span><strong id="estimateTotal"></strong></div>
+            <div class="d-flex justify-content-between small" style="color:var(--ink-soft);"><span>Advance after we confirm ({{ rules.ADVANCE_PERCENT }}%)</span><span id="estimateAdvance"></span></div>
+          </div>
+          <button type="submit" class="btn-brick w-100 mt-3">Send Request</button>
+          <p class="slot-note text-center mt-2 mb-0">Sending a request is free. You pay the {{ rules.ADVANCE_PERCENT }}% advance only after we confirm the price.</p>
         </form>
         {% else %}
           <h5 class="mb-2">Log in to send a request</h5>
@@ -42,15 +45,20 @@
     <div class="col-lg-5">
       <div class="p-4" style="background:var(--ink);color:var(--paper);border-radius:10px;">
         <h6 style="color:var(--turmeric);">How it works</h6>
-        <ol class="small ps-3 mb-0" style="color:var(--paper-dim);">
-          <li class="mb-2">Send us your date, number of guests and wishes.</li>
-          <li class="mb-2">We call you to plan the menu and decoration.</li>
-          <li class="mb-2">You get a final price and we confirm your event.</li>
-          <li>Follow the status in My Profile.</li>
+        <ol class="small ps-3 mb-4" style="color:var(--paper-dim);">
+          <li class="mb-2">Pick a package and send your request.</li>
+          <li class="mb-2">We call you and confirm the final price.</li>
+          <li class="mb-2">Pay a {{ rules.ADVANCE_PERCENT }}% advance online within {{ rules.ADVANCE_HOURS }} hours, or the request is cancelled.</li>
+          <li>Your event is confirmed. You pay the rest on the day.</li>
         </ol>
+        <h6 style="color:var(--turmeric);">Rules</h6>
+        <ul class="small ps-3 mb-0" style="color:var(--paper-dim);">
+          <li class="mb-2">For {{ rules.MIN_GUESTS }} to {{ rules.MAX_GUESTS }} guests, at least {{ rules.NOTICE_DAYS }} days ahead.</li>
+          <li class="mb-2">Cancel more than {{ rules.REFUND_HOURS }} hours before the event: you get {{ rules.REFUND_PERCENT }}% of the advance back.</li>
+          <li>Cancel less than {{ rules.REFUND_HOURS }} hours before: no refund.</li>
+        </ul>
       </div>
       <p class="small mt-3 mb-0" style="color:var(--ink-soft);">
-        Events are for {{ rules.MIN_GUESTS }} to {{ rules.MAX_GUESTS }} guests, at least {{ rules.NOTICE_DAYS }} days ahead.
         Smaller group? <a href="{% url 'reservation' %}" style="color:var(--brick);font-weight:600;">Book a table</a>
       </p>
     </div>
@@ -60,6 +68,7 @@
 
 {% block extra_js %}
 {% if form %}
+{{ package_data|json_script:"package-data" }}
 <script>
 // Only offer end times that are late enough for the chosen start time
 const startTime = document.getElementById('id_start_time');
@@ -72,6 +81,31 @@ function updateEndTimes(){
 }
 startTime.addEventListener('change', updateEndTimes);
 updateEndTimes();
+
+// Show what the chosen package includes and what it costs for the guests
+const packages = JSON.parse(document.getElementById('package-data').textContent);
+const packageSelect = document.getElementById('id_package');
+const guestsInput = document.getElementById('id_guests');
+const taka = n => 'Tk ' + n.toLocaleString('en-IN');
+
+function updatePackage(){
+  const p = packages[packageSelect.value];
+  const custom = packageSelect.value === 'custom';
+  const guests = parseInt(guestsInput.value) || 0;
+  // The wishes box is only needed when the customer plans their own menu
+  document.getElementById('detailsBox').hidden = !custom;
+  const estimate = document.getElementById('estimate');
+  estimate.hidden = !p || guests < 1;
+  if(p && guests > 0){
+    const total = p.price * guests;
+    document.getElementById('estimateLabel').textContent = `${p.name} × ${guests} guests`;
+    document.getElementById('estimateTotal').textContent = taka(total);
+    document.getElementById('estimateAdvance').textContent = taka(Math.round(total * {{ rules.ADVANCE_PERCENT }} / 100));
+  }
+}
+packageSelect.addEventListener('change', updatePackage);
+guestsInput.addEventListener('input', updatePackage);
+updatePackage();
 </script>
 {% endif %}
 {% endblock %}

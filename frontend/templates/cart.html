@@ -18,6 +18,15 @@
               <div>
                 <h6 class="mb-0">{{ row.item.name }}</h6>
                 <span class="cat-tag">{{ row.item.category.name }}</span>
+                {% if not row.item.is_available %}
+                  <div class="small" style="color:var(--brick);">Sold out, please remove it</div>
+                {% elif row.too_many %}
+                  <div class="small" style="color:var(--brick);">Only {{ row.item.stock }} left now, please lower the number</div>
+                {% elif row.item.stock is not None %}
+                  <div class="small" style="color:var(--turmeric-deep);">Only {{ row.item.stock }} left</div>
+                {% elif row.at_limit %}
+                  <div class="small" style="color:var(--ink-soft);">Up to {{ row.item.cart_limit }} per order</div>
+                {% endif %}
               </div>
             </div>
             <div class="d-flex align-items-center gap-3">
@@ -29,7 +38,7 @@
                 <span class="fw-bold" style="min-width:20px;text-align:center;">{{ row.qty }}</span>
                 <form method="post" action="{% url 'add_to_cart' row.item.id %}">
                   {% csrf_token %}
-                  <button type="submit" class="btn btn-sm btn-outline-ink" style="width:32px;">+</button>
+                  <button type="submit" class="btn btn-sm btn-outline-ink" style="width:32px;"{% if row.at_limit or not row.item.is_available %} disabled title="No more left"{% endif %}>+</button>
                 </form>
               </div>
               <span class="price">Tk {{ row.line_total|floatformat:0 }}</span>

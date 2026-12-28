@@ -8,7 +8,14 @@
     {{ e.date|date:"D, j M Y" }}, {{ e.start_time|time:"g:i A" }}{% if e.end_time %} – {{ e.end_time|time:"g:i A" }}{% endif %}<br>
     {{ e.customer.first_name|default:e.customer.username }}{% if e.phone %}, {{ e.phone }}{% elif e.customer.customer_profile %}, {{ e.customer.customer_profile.phone }}{% endif %}
   </div>
-  {% if e.final_price %}<div>Final price: <strong>Tk {{ e.final_price }}</strong></div>
+  <div>
+    {% if e.package %}{{ e.package.name }} package, Tk {{ e.price_per_person }} / person{% if e.estimated_total %} = <strong>Tk {{ e.estimated_total }}</strong>{% endif %}
+    {% else %}Custom menu{% endif %}
+  </div>
+  {% if e.final_price %}<div>Final price: <strong>Tk {{ e.final_price }}</strong>
+    {% if e.advance_paid_at %} · advance Tk {{ e.advance_amount }} paid ✓
+    {% elif e.status == 'awaiting_advance' %} · waiting for advance Tk {{ e.advance_amount }} until {{ e.advance_due_at|date:"j M, g:i A" }}{% endif %}
+  </div>
   {% elif e.budget %}<div>Budget: Tk {{ e.budget }}</div>{% endif %}
   {% if e.details %}<div class="st-muted">{{ e.details|linebreaksbr }}</div>{% endif %}
   {% if e.same_day_events or e.same_day_tables %}
@@ -19,14 +26,14 @@
     <form method="post" action="{% url 'staff_update_event' e.id 'contacted' %}#events">{% csrf_token %}<button class="st-btn{% if not perms.core.change_eventrequest %} st-go{% endif %}">Mark contacted</button></form>
     {% endif %}
     {% if perms.core.change_eventrequest %}
-      {% if e.is_open %}
-      <form class="st-price" method="post" action="{% url 'staff_update_event' e.id 'confirmed' %}#events">
+      {% if e.status == 'new' or e.status == 'contacted' %}
+      <form class="st-price" method="post" action="{% url 'staff_update_event' e.id 'awaiting_advance' %}#events">
         {% csrf_token %}
-        <input type="number" name="final_price" min="1" max="10000000" placeholder="Price in Tk" aria-label="Final price in Tk" required>
-        <button class="st-btn st-go">✔ Confirm</button>
+        <input type="number" name="final_price" min="1" max="10000000" placeholder="Price in Tk" aria-label="Final price in Tk"{% if e.estimated_total %} value="{{ e.estimated_total }}"{% endif %} required>
+        <button class="st-btn st-go">✔ Ask for advance</button>
       </form>
       {% endif %}
-      <form method="post" action="{% url 'staff_update_event' e.id 'cancelled' %}#events" onsubmit="return confirm('Cancel this event?');">{% csrf_token %}<button class="st-btn st-danger">✕ Cancel</button></form>
+      <form method="post" action="{% url 'staff_update_event' e.id 'cancelled' %}#events" onsubmit="return confirm('Cancel this event?{% if e.advance_paid_at %} The whole advance (Tk {{ e.advance_amount }}) must be sent back.{% endif %}');">{% csrf_token %}<button class="st-btn st-danger">✕ Cancel</button></form>
     {% endif %}
   </div>
 </article>

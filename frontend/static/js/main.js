@@ -85,14 +85,58 @@ document.addEventListener('submit', async (e)=>{
       headers: {'X-Requested-With': 'XMLHttpRequest'},
       body: new FormData(form)
     });
-    if(!res.ok) throw new Error(res.status);
+    // 409: not added, e.g. no more left in stock
+    if(!res.ok && res.status !== 409) throw new Error(res.status);
     const data = await res.json();
     document.getElementById('cartCount').textContent = data.cart_count;
-    btn.textContent = 'Added ✓';
-    setTimeout(()=>{ btn.textContent = '+ Cart'; }, 1500);
+    if(data.error){
+      showNote(data.error);
+    }else{
+      btn.textContent = 'Added ✓';
+      setTimeout(()=>{ btn.textContent = '+ Cart'; }, 1500);
+    }
   }catch(err){
     form.submit();
   }finally{
-    btn.disabled = false;
+    btn.disabled = form.closest('.dish-card')?.classList.contains('is-sold-out') || false;
   }
 });
+
+// A short message at the bottom of the screen
+function showNote(text){
+  const note = document.createElement('div');
+  note.className = 'cart-note';
+  note.setAttribute('role', 'status');
+  note.textContent = text;
+  document.body.append(note);
+  setTimeout(()=>note.remove(), 3000);
+}
+
+
+// ===== Stock on dish cards: ask the server again every few seconds =====
+// So when the staff change the stock, an open menu page shows it without a reload.
+if(document.querySelector('[data-dish]')){
+  const seconds = Number(document.body.dataset.stockRefresh) || 30;
+  setInterval(async ()=>{
+    let stock;
+    try{
+      const res = await fetch(document.body.dataset.stockUrl);
+      if(!res.ok) return;
+      stock = await res.json();
+    }catch(err){ return; }
+    // Looked up each time: the menu page replaces its cards when you search
+    document.querySelectorAll('[data-dish]').forEach(card=>{
+      const dish = stock[card.dataset.dish];
+      if(!dish) return;
+      const soldOut = !dish.available;
+      card.classList.toggle('is-sold-out', soldOut);
+      card.querySelector('.sold-out-tag').hidden = !soldOut;
+      const left = card.querySelector('.stock-left');
+      left.hidden = soldOut || dish.stock === null;
+      if(dish.stock !== null) left.textContent = `Only ${dish.stock} left`;
+      const btn = card.querySelector('form[data-add-to-cart] button');
+      btn.disabled = soldOut;
+      if(!btn.textContent.includes('✓')) btn.textContent = soldOut ? 'Sold out' : '+ Cart';
+    });
+  }, seconds * 1000);
+}

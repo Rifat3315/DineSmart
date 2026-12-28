@@ -33,6 +33,7 @@
     <a href="#kitchen">Kitchen{% if active_orders %}<b>{{ active_orders|length }}</b>{% endif %}</a>
     <a href="#bookings">Table bookings{% if pending_reservations %}<b>{{ pending_reservations|length }}</b>{% endif %}</a>
     <a href="#events">Events{% if event_requests %}<b>{{ event_requests|length }}</b>{% endif %}</a>
+    <a href="#packages">Event packages</a>
     <a href="#menu">Menu items</a>
   </nav>
 
@@ -182,6 +183,33 @@
           {% for e in confirmed_events %}{% include "includes/staff_event.html" %}{% empty %}<p class="ds-empty">No confirmed events.</p>{% endfor %}
         </div>
       </div>
+      {% if refunds_due %}
+      <div class="ds-card mt-3">
+        <header><h2>Refunds to send</h2></header>
+        {% for e in refunds_due %}
+        <article class="st-event">
+          <div class="st-row">
+            <strong>Event #{{ e.id }}: Tk {{ e.refund_amount }}</strong>
+            {% if perms.core.change_eventrequest %}
+            <form method="post" action="{% url 'staff_update_event' e.id 'refunded' %}#events">{% csrf_token %}<button class="st-btn st-go">✔ Refund sent</button></form>
+            {% endif %}
+          </div>
+          <div>{{ e.customer.first_name|default:e.customer.username }}{% if e.phone %}, {{ e.phone }}{% endif %} · advance Tk {{ e.advance_amount }} ({{ e.advance_transaction_id }})</div>
+        </article>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+
+    <!-- ===================== EVENT PACKAGES ===================== -->
+    <section id="packages">
+      <h2 class="st-title">Event packages</h2>
+      <div class="ds-card">
+        <p class="st-muted mb-3">The price is per guest. Requests already sent keep the price they had. Untick "Show" to hide a package from the event form.</p>
+        {% for p in packages %}{% include "includes/staff_package.html" %}{% endfor %}
+        <h3 class="st-subtitle">Add a package</h3>
+        {% include "includes/staff_package.html" with p=None %}
+      </div>
     </section>
 
     <!-- ===================== MENU ===================== -->
@@ -193,13 +221,22 @@
       <div class="ds-card">
         <div class="ds-scroll">
           <table>
-            <thead><tr><th>Dish</th><th>Category</th><th>Status</th><th class="ds-num">Price</th><th class="ds-num">Actions</th></tr></thead>
+            <thead><tr><th>Dish</th><th>Category</th><th>Status</th><th>Stock</th><th class="ds-num">Price</th><th class="ds-num">Actions</th></tr></thead>
             <tbody id="menuRows">
               {% for m in menu_items %}
               <tr data-text="{{ m.name|lower }} {{ m.category.name|lower }}">
-                <td><div class="st-dish"><img src="{{ m.display_image }}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><span>{{ m.name }}{% if m.is_featured %}<small class="st-muted" style="display:block;">★ Popular pick</small>{% endif %}</span></div></td>
+                <td><div class="st-dish">{% if m.display_image %}<img src="{{ m.display_image }}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">{% else %}<span class="st-no-img"></span>{% endif %}<span>{{ m.name }}{% if m.is_featured %}<small class="st-muted" style="display:block;">★ Popular pick</small>{% endif %}</span></div></td>
                 <td>{{ m.category.name }}</td>
                 <td><span class="ds-status{% if m.is_available %} ds-ready{% endif %}">{% if m.is_available %}Available{% else %}Sold out{% endif %}</span></td>
+                <td>
+                  <form class="st-stock" method="post" action="{% url 'staff_update_stock' m.id %}#menu">
+                    {% csrf_token %}
+                    <input type="number" name="stock" min="0" max="100000" value="{{ m.stock|default_if_none:'' }}" placeholder="Unlimited" aria-label="Stock of {{ m.name }}">
+                    <button class="st-btn st-go">Save</button>
+                    {% if m.stock is not None %}<button class="st-btn" name="change" value="-1" aria-label="One less">−1</button><button class="st-btn" name="change" value="+5" aria-label="Five more">+5</button>{% endif %}
+                  </form>
+                  {% if m.stock == 0 %}<small class="st-out">Out of stock</small>{% elif m.stock is not None and m.stock <= 5 %}<small class="st-low">Low stock</small>{% elif m.stock is None %}<small class="st-muted">Empty = unlimited</small>{% endif %}
+                </td>
                 <td class="ds-num">Tk {{ m.price|floatformat:"0g" }}</td>
                 <td class="ds-num">
                   <div class="st-actions">
@@ -210,7 +247,7 @@
                 </td>
               </tr>
               {% empty %}
-              <tr><td colspan="5">No menu items yet.</td></tr>
+              <tr><td colspan="6">No menu items yet.</td></tr>
               {% endfor %}
             </tbody>
           </table>

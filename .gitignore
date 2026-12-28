@@ -4,3 +4,10 @@ __pycache__/
 db.sqlite3
 .env
 staticfiles/
+
+# Uploaded photos and helper files for moving the menu (not part of the code)
+media/
+*.zip
+fresh_menu.json
+menu_data.json
+export_menu.bat

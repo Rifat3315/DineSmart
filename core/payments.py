@@ -7,6 +7,9 @@ How a payment works:
 3. SSLCommerz sends the customer back to us with a val_id
 4. validate()       -> we ask SSLCommerz if that val_id is really paid.
    Never trust step 3 alone: anyone can send a fake request to that URL.
+
+Event advances use the same steps. The tran_id tells them apart:
+"DS12-..." is food order 12, "EV7-..." is the advance for event 7.
 """
 import json
 import re
@@ -60,29 +63,52 @@ def _ask_sslcommerz(path, params=None, data=None):
 
 def _callback_url(request, result):
     url = request.build_absolute_uri(reverse("payment_callback", args=[result]))
-    # Render handles https in front of Django, so Django itself sees http
+    # The hosting proxy handles https in front of Django, so Django may see http
     if request.headers.get("X-Forwarded-Proto") == "https":
         url = url.replace("http://", "https://", 1)
     return url
 
 
-def order_id_from(tran_id):
-    """"DS12-a1b2c3d4" -> 12"""
-    match = re.fullmatch(r"DS([0-9]{1,18})-[0-9a-f]+", tran_id or "")
+def _id_from(prefix, tran_id):
+    match = re.fullmatch(prefix + r"([0-9]{1,18})-[0-9a-f]+", tran_id or "")
     return int(match.group(1)) if match else None
 
 
+def order_id_from(tran_id):
+    """"DS12-a1b2c3d4" -> 12 (a food order)"""
+    return _id_from("DS", tran_id)
+
+
+def event_id_from(tran_id):
+    """"EV7-a1b2c3d4" -> 7 (the advance payment of an event)"""
+    return _id_from("EV", tran_id)
+
+
 def start_session(request, order):
-    """Create a payment session and return the SSLCommerz page URL."""
-    customer = order.customer
+    """Create a payment session for a food order and return the SSLCommerz page URL."""
+    return _start(
+        request, order.customer, order.total, f"DS{order.id}",
+        f"DineSmart order #DS-{order.id}", "Food", order.delivery_address,
+    )
+
+
+def start_event_session(request, event):
+    """The same for the advance payment of an event."""
+    return _start(
+        request, event.customer, event.advance_amount, f"EV{event.id}",
+        f"DineSmart event #{event.id} advance", "Event", "",
+    )
+
+
+def _start(request, customer, amount, id_prefix, product_name, category, address):
     profile = getattr(customer, "customer_profile", None)
 
     data = {
         **_credentials(),
-        "total_amount": f"{order.total:.2f}",
+        "total_amount": f"{amount:.2f}",
         "currency": "BDT",
         # A new id for every try, because SSLCommerz needs it to be unique
-        "tran_id": f"DS{order.id}-{uuid.uuid4().hex[:10]}",
+        "tran_id": f"{id_prefix}-{uuid.uuid4().hex[:10]}",
         "success_url": _callback_url(request, "success"),
         "fail_url": _callback_url(request, "fail"),
         "cancel_url": _callback_url(request, "cancel"),
@@ -90,13 +116,13 @@ def start_session(request, order):
         "cus_name": customer.first_name or customer.username,
         "cus_email": customer.email or "no-email@dinesmart.example",
         "cus_phone": profile.phone if profile else "N/A",
-        "cus_add1": order.delivery_address or "Dhaka",
+        "cus_add1": address or "Dhaka",
         "cus_city": "Dhaka",
         "cus_postcode": "1200",
         "cus_country": "Bangladesh",
         "shipping_method": "NO",
-        "product_name": f"DineSmart order #DS-{order.id}",
-        "product_category": "Food",
+        "product_name": product_name,
+        "product_category": category,
         "product_profile": "general",
     }
     result = _ask_sslcommerz("/gwprocess/v4/api.php", data=data)

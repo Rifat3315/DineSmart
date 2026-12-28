@@ -13,20 +13,23 @@ chatbot assistant.
 3. [System Architecture](#-system-architecture)
 4. [Project Structure](#-project-structure)
 5. [Setup Instructions](#-setup-instructions)
-6. [Default Accounts & Demo Data](#-default-accounts--demo-data)
-7. [Key Design Decisions](#-key-design-decisions)
+6. [Going live on PythonAnywhere](#-going-live-on-pythonanywhere)
+7. [Default Accounts & Demo Data](#-default-accounts--demo-data)
+8. [Key Design Decisions](#-key-design-decisions)
 
 ---
 
 ## ✨ Features
 
 ### Customer-facing
-- Browse menu with category filter & search
-- Add to cart, checkout with SSLCommerz online payment or Cash on Delivery
+- Browse menu with category filter & search; see how many portions are left ("Only 3 left")
+- Add to cart (never more than is in stock), checkout with SSLCommerz online payment or Cash on Delivery
 - Real-time order status tracking (Pending → Preparing → Ready → Delivered)
 - Table reservation with **conflict-free booking** (two customers can never double-book
   the same table & time slot)
-- Plan a special event (birthday, corporate...): send a request, get a call, see the status in My Profile
+- Plan a special event (birthday, corporate...): pick a package and see the price at once,
+  pay a 30% advance online within 24 hours of the confirmed price; cancelling more than
+  24 hours before the event returns 15% of the advance
 - Leave star ratings + comments on delivered dishes
 - AI chatbot (bilingual Bangla/English) that answers questions using **live** menu,
   order, and reservation data — not made-up answers
@@ -34,7 +37,8 @@ chatbot assistant.
 
 ### Staff-facing
 - Separate staff login (`/staff/login/`) with email, independent from the customer-facing site
-- Call customers about event requests (only an admin can set the price and confirm)
+- Call customers about event requests (only an admin can set the price, which asks the customer for the advance)
+- Set the stock of each dish; the open menu pages update within 30 seconds
 - See the menu and mark dishes as sold out / available (only an admin can add, edit or delete dishes)
 - Accept or reject incoming orders
 - Advance orders through Preparing → Ready → Delivered
@@ -201,17 +205,54 @@ Visit **http://127.0.0.1:8000/**
 
 ---
 
-## ⏰ Booking checker on Render
+## 🌐 Going live on PythonAnywhere
 
-The checker emails customers when their booking starts and cancels no-shows
-after 10 minutes. On your laptop `runserver` starts it by itself. On Render:
+The site runs at `https://<username>.pythonanywhere.com` with SQLite
+(free accounts have no MySQL).
 
-1. In Render → your service → **Environment**, add `CRON_SECRET` with a long
-   random value (also add `SECRET_KEY`, and `SITE_URL` = your Render address).
-2. Make a free account at https://cron-job.org and add a job that opens, every
-   minute: `https://<your-site>.onrender.com/tasks/check-reservations/<CRON_SECRET>/`
+1. In a **Bash console**: get the code, make a virtualenv and install:
+   ```bash
+   git clone <github-repo-url> dinesmart
+   mkvirtualenv --python=python3.12 dinesmart-venv
+   cd dinesmart && pip install -r requirements.txt
+   ```
+2. Create `.env` (Files tab) with `SECRET_KEY`, `GROQ_API_KEY`, `CRON_SECRET`,
+   the email and SSLCommerz values, and:
+   ```
+   DINESMART_USE_SQLITE=1
+   ALLOWED_HOSTS=<username>.pythonanywhere.com
+   SITE_URL=https://<username>.pythonanywhere.com
+   ```
+   Leave `DEBUG` out.
+3. Set up the database and static files:
+   ```bash
+   python manage.py migrate
+   python manage.py collectstatic --noinput
+   python manage.py createsuperuser
+   python manage.py seed_demo_data
+   ```
+4. **Web** tab → *Add a new web app* → *Manual configuration* → Python 3.12.
+   Set the virtualenv to `/home/<username>/.virtualenvs/dinesmart-venv`, map
+   `/static/` → `/home/<username>/dinesmart/staticfiles` and `/media/` →
+   `/home/<username>/dinesmart/media`, turn on **Force HTTPS**, and put this
+   in the WSGI file:
+   ```python
+   import os, sys
+   sys.path.insert(0, '/home/<username>/dinesmart')
+   os.environ['DJANGO_SETTINGS_MODULE'] = 'dinesmart_project.settings'
+   from django.core.wsgi import get_wsgi_application
+   application = get_wsgi_application()
+   ```
+   Then press **Reload**.
+5. **Booking checker** (reminders, "Are you here?" emails, no-show cancel):
+   on the laptop `runserver` runs it by itself. Online, make a free job at
+   https://cron-job.org that opens every 5 minutes:
+   `https://<username>.pythonanywhere.com/tasks/check-reservations/<CRON_SECRET>/`
+6. A free web app stops after one month: press **Run until 1 month from
+   today** on the Web tab before then.
 
-The job also keeps the free Render service awake.
+After a code change: `git pull`, then `migrate` and `collectstatic` if needed,
+then **Reload**.
 
 ---
 

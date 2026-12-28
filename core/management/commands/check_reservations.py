@@ -8,11 +8,14 @@ from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 
-from core.models import Reservation
+from core.models import EventRequest, Reservation
 
 
 class Command(BaseCommand):
-    help = "Send booking reminders and attendance emails, and cancel no-shows."
+    help = (
+        "Send booking reminders and attendance emails, cancel no-shows, "
+        "and cancel events whose advance was not paid in time."
+    )
 
     def handle(self, *args, **options):
 
@@ -284,6 +287,8 @@ class Command(BaseCommand):
                 )
             )
 
+        self.cancel_unpaid_events()
+
         # The background checker runs with verbosity=0, so this line only
         # shows when you run "python manage.py check_reservations" yourself
         if options["verbosity"] >= 1:
@@ -354,4 +359,34 @@ class Command(BaseCommand):
 
             self.stdout.write(
                 self.style.SUCCESS(f"Reminder sent for reservation #{reservation.id}")
+            )
+
+    # ==============================================================
+    # EVENTS: advance not paid within EVENT_ADVANCE_HOURS -> cancelled
+    # ==============================================================
+    def cancel_unpaid_events(self):
+        from core.views import email_event_status
+
+        late = EventRequest.objects.filter(
+            status="awaiting_advance",
+            advance_paid_at__isnull=True,
+            advance_due_at__lte=timezone.now(),
+        ).select_related("customer", "package")
+
+        for event in late:
+            # Status in the filter: a payment arriving right now wins
+            cancelled = EventRequest.objects.filter(
+                id=event.id, status="awaiting_advance", advance_paid_at__isnull=True
+            ).update(status="cancelled")
+            if not cancelled:
+                continue
+            event.status = "cancelled"
+            email_event_status(
+                event,
+                f"You did not pay the advance of Tk {event.advance_amount} within "
+                f"{settings.EVENT_ADVANCE_HOURS} hours, so we have cancelled your event request. "
+                f"You are welcome to send a new request.",
+            )
+            self.stdout.write(
+                self.style.WARNING(f"Event #{event.id} cancelled: advance not paid.")
             )

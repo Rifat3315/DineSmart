@@ -101,6 +101,7 @@ a{color:var(--link-fg);text-decoration:none;}
 /* Menu table */
 .st-dish{display:flex;align-items:center;gap:12px;font-weight:500;}
 .st-dish img{width:44px;height:44px;object-fit:cover;border-radius:8px;}
+.st-dish .st-no-img{width:44px;height:44px;border-radius:8px;background:#eef1f3;flex-shrink:0;}
 .st-actions{display:flex;justify-content:flex-end;gap:8px;}
 #menuSearch{width:min(280px,100%);padding:9px 16px;border:1px solid #9FB0BB;border-radius:30px;font:400 .85rem/1.4 "Poppins",sans-serif;background:#fff;}
 [hidden]{display:none !important;}
@@ -130,3 +131,19 @@ a{color:var(--link-fg);text-decoration:none;}
 .st-pages{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;}
 .st-pages:not(:empty){margin-top:18px;}
 .st-pages [aria-current]{background:#003049;border-color:#003049;color:#fff;}
+
+/* Stock box in the menu table */
+.st-stock{display:flex;align-items:center;gap:4px;}
+.st-stock input{width:96px;padding:5px 8px;border:1px solid var(--ds-line);border-radius:6px;background:var(--ds-card);color:var(--body-fg);font:inherit;font-size:.85rem;}
+.st-stock .st-btn{padding:5px 10px;}
+.st-low{color:#D96C00;font-size:.72rem;}
+.st-out{color:#D62828;font-size:.72rem;}
+
+/* Event packages */
+.st-package{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding:12px 0;border-bottom:1px solid var(--ds-line);}
+.st-package label{display:flex;flex-direction:column;gap:4px;font-size:.75rem;color:var(--ds-muted);}
+.st-package input:not([type=checkbox]){padding:6px 10px;border:1px solid var(--ds-line);border-radius:6px;background:var(--ds-card);color:var(--body-fg);font:inherit;font-size:.85rem;width:140px;}
+.st-package .st-wide{flex:1 1 260px;}
+.st-package .st-wide input{width:100%;}
+.st-package .st-check{flex-direction:row;align-items:center;gap:6px;padding-bottom:8px;}
+.st-subtitle{font-size:.9rem;font-weight:600;margin:18px 0 0;}

@@ -1,0 +1,2 @@
+{# "Only 3 left" on a dish card. Hidden for unlimited and sold out dishes; main.js keeps it up to date. Needs "item". #}
+<span class="stock-left"{% if not item.is_available or item.stock is None %} hidden{% endif %}>{% if item.stock is not None %}Only {{ item.stock }} left{% endif %}</span>

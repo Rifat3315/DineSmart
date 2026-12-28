@@ -1,12 +1,17 @@
+from datetime import timedelta
+
+from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Group, User
 from django.core.mail import send_mail
 from django.conf import settings
+from django.utils import timezone
 
 from .models import (
     Category,
     CustomerProfile,
+    EventPackage,
     EventRequest,
     MenuItem,
     Order,
@@ -21,12 +26,43 @@ admin.site.site_title = "DineSmart Admin"
 admin.site.index_title = "DineSmart Administration"
 
 admin.site.unregister(User)
+# Roles are set with the Staff / Admin boxes on a user, so groups are not needed
+admin.site.unregister(Group)
 
 
 @admin.register(User)
 class DineSmartUserAdmin(UserAdmin):
 
     list_display = ("username", "email", "first_name", "role", "is_active")
+
+    list_filter = ("is_staff", "is_superuser", "is_active")
+
+    # Only what DineSmart uses: no groups, single permissions or dates
+    fieldsets = (
+        (None, {"fields": ("username", "password")}),
+        ("Personal info", {"fields": ("first_name", "email")}),
+        ("Role", {"fields": ("is_active", "is_staff", "is_superuser")}),
+    )
+
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj, **kwargs)
+        # Django's own texts talk about its admin site; say what they mean here
+        texts = {
+            "is_active": ("Active", "Untick to block the account instead of deleting it."),
+            "is_staff": ("Staff", "Can log in to the staff dashboard with this email."),
+            "is_superuser": ("Admin", "Can do everything, including the admin panel."),
+        }
+        for name, (label, help_text) in texts.items():
+            if name in form.base_fields:
+                form.base_fields[name].label = label
+                form.base_fields[name].help_text = help_text
+        return form
+
+    def save_model(self, request, obj, form, change):
+        # An admin always needs the staff login too
+        if obj.is_superuser:
+            obj.is_staff = True
+        super().save_model(request, obj, form, change)
 
     # "Add user" asks for the email too, because staff log in with it
     add_fieldsets = (
@@ -72,14 +108,15 @@ class MenuItemAdmin(admin.ModelAdmin):
         "category",
         "price",
         "spice_level",
+        "stock",
         "is_available",
         "is_featured",
     )
 
     list_per_page = settings.MENU_ITEMS_PER_PAGE
 
-    # Tick the popular dishes right in the list, then press Save
-    list_editable = ("is_featured",)
+    # Change the stock and tick the popular dishes right in the list, then press Save
+    list_editable = ("stock", "is_featured")
 
     list_filter = (
         "category",
@@ -252,22 +289,59 @@ class ReservationAdmin(admin.ModelAdmin):
     )
 
 
+class EventRequestAdminForm(forms.ModelForm):
+    """The same rules as the customer's form, for requests the admin adds."""
+
+    class Meta:
+        model = EventRequest
+        fields = "__all__"
+
+    def clean(self):
+        data = super().clean()
+        # Only new requests: an old one may already be in the past
+        if self.instance.pk is None:
+            first_day = timezone.localdate() + timedelta(days=settings.EVENT_NOTICE_DAYS)
+            date, guests = data.get("date"), data.get("guests")
+            if date and date < first_day:
+                self.add_error("date", f"Please choose {first_day:%d %B %Y} or later.")
+            if guests and not settings.EVENT_MIN_GUESTS <= guests <= settings.EVENT_MAX_GUESTS:
+                self.add_error(
+                    "guests",
+                    f"Events are for {settings.EVENT_MIN_GUESTS} to {settings.EVENT_MAX_GUESTS} guests.",
+                )
+        return data
+
+
 @admin.register(EventRequest)
 class EventRequestAdmin(admin.ModelAdmin):
 
+    form = EventRequestAdminForm
+
     list_display = (
-        "id", "event_type", "customer", "phone", "date", "guests", "status", "final_price",
+        "id", "event_type", "customer", "date", "guests", "package", "status",
+        "final_price", "advance_paid_at", "refund_amount",
     )
 
-    list_filter = ("status", "event_type")
+    list_filter = ("status", "event_type", "package")
 
     search_fields = ("customer__first_name", "customer__email")
 
     def save_model(self, request, obj, form, change):
+        # Asking for the advance also sets its amount and the deadline
+        if "status" in form.changed_data and obj.status == "awaiting_advance" and not obj.advance_due_at:
+            obj.ask_for_advance(obj.final_price)
         super().save_model(request, obj, form, change)
         if change and "status" in form.changed_data:
             from .views import email_event_status
             email_event_status(obj)
+
+
+@admin.register(EventPackage)
+class EventPackageAdmin(admin.ModelAdmin):
+
+    list_display = ("name", "price_per_person", "includes", "display_order", "is_popular", "is_active")
+
+    list_editable = ("price_per_person", "display_order", "is_popular", "is_active")
 
 
 @admin.register(Review)

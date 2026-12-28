@@ -37,7 +37,8 @@ def _build_context(user):
     lines.append("MENU:")
     for item in MenuItem.objects.filter(is_available=True).select_related("category"):
         spice = f", {item.get_spice_level_display()}" if item.spice_level else ""
-        lines.append(f"- {item.name} ({item.category.name}{spice}): Tk {item.price:.0f}")
+        left = f", only {item.stock} left" if item.stock is not None else ""
+        lines.append(f"- {item.name} ({item.category.name}{spice}): Tk {item.price:.0f}{left}")
 
     if user and user.is_authenticated:
         order = Order.objects.filter(customer=user).order_by("-created_at").first()

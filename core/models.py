@@ -1,8 +1,11 @@
+from datetime import datetime, timedelta
+
 from django.conf import settings
 from django.contrib.staticfiles import finders
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.templatetags.static import static
+from django.utils import timezone
 from django.utils.text import slugify
 
 
@@ -72,6 +75,11 @@ class MenuItem(models.Model):
         default=False,
         help_text="Show this dish first in Popular Dishes on the home page."
     )
+    # How many portions are left. Empty = unlimited (e.g. drinks).
+    stock = models.PositiveIntegerField(
+        null=True, blank=True, default=settings.DEFAULT_STOCK,
+        help_text="Portions left. Leave empty for unlimited, 0 = sold out.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -79,6 +87,19 @@ class MenuItem(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        # Nothing left means sold out, wherever the stock was changed
+        if self.stock == 0:
+            self.is_available = False
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "is_available"}
+        super().save(*args, **kwargs)
+
+    @property
+    def cart_limit(self):
+        """The most one customer can put in the cart."""
+        return self.stock if self.stock is not None else settings.CART_MAX_PER_ITEM
 
     @property
     def display_image(self):
@@ -89,16 +110,16 @@ class MenuItem(models.Model):
            because they return a random photo on every load)
         3. our own file in static/img/menu/, named after the dish,
            e.g. "Kacchi Biryani" -> kacchi-biryani.jpg / .png / .svg
+        4. nothing: the page shows an empty picture box
         """
         if self.image:
             return self.image.url
         if self.image_url and "loremflickr.com" not in self.image_url:
             return self.image_url
-        for name in (slugify(self.name), "default-dish"):
-            for ext in ("jpg", "jpeg", "png", "webp", "svg"):
-                path = f"img/menu/{name}.{ext}"
-                if finders.find(path):
-                    return static(path)
+        for ext in ("jpg", "jpeg", "png", "webp", "svg"):
+            path = f"img/menu/{slugify(self.name)}.{ext}"
+            if finders.find(path):
+                return static(path)
         return ""
 
 
@@ -348,6 +369,22 @@ class Reservation(models.Model):
 # customer sends a request, staff call them, and an admin sets the final
 # price and confirms.
 # ---------------------------------------------------------------
+class EventPackage(models.Model):
+    """A ready event menu with a price per guest, managed by the admin."""
+    name = models.CharField(max_length=50)
+    price_per_person = models.PositiveIntegerField(help_text="In Tk.")
+    includes = models.CharField(max_length=300, help_text="The dishes, e.g. Kacchi Biryani, Borhani, Firni")
+    display_order = models.PositiveIntegerField(default=0)
+    is_popular = models.BooleanField("most popular", default=False, help_text="Marked as most popular in the event form.")
+    is_active = models.BooleanField(default=True, help_text="Untick to hide it from the event form.")
+
+    class Meta:
+        ordering = ["display_order", "price_per_person"]
+
+    def __str__(self):
+        return f"{self.name} (Tk {self.price_per_person} / person)"
+
+
 class EventRequest(models.Model):
     TYPE_CHOICES = [
         ("birthday", "Birthday"),
@@ -360,11 +397,13 @@ class EventRequest(models.Model):
     STATUS_CHOICES = [
         ("new", "New"),
         ("contacted", "Contacted"),
+        ("awaiting_advance", "Awaiting advance"),
         ("confirmed", "Confirmed"),
         ("cancelled", "Cancelled"),
     ]
 
-    OPEN_STATUSES = ("new", "contacted")
+    # Not decided yet: the customer may still cancel without any money involved
+    OPEN_STATUSES = ("new", "contacted", "awaiting_advance")
 
     customer = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -382,10 +421,23 @@ class EventRequest(models.Model):
     # No longer asked in the form; kept for older requests
     budget = models.PositiveIntegerField(null=True, blank=True)
     details = models.TextField(max_length=1000, blank=True)
-    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="new")
+    # Empty = custom menu. PROTECT: a package used by requests can't be deleted
+    package = models.ForeignKey(EventPackage, on_delete=models.PROTECT, null=True, blank=True)
+    # The package price when the request was sent, so later changes don't affect it
+    price_per_person = models.PositiveIntegerField(null=True, blank=True)
+    estimated_total = models.PositiveIntegerField(null=True, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="new")
     final_price = models.PositiveIntegerField(
-        null=True, blank=True, help_text="In Tk. Needed to confirm the event."
+        null=True, blank=True, help_text="In Tk. Needed to ask for the advance."
     )
+    # Advance payment (settings.EVENT_ADVANCE_PERCENT of the final price)
+    advance_amount = models.PositiveIntegerField(null=True, blank=True)
+    advance_due_at = models.DateTimeField(null=True, blank=True)
+    advance_paid_at = models.DateTimeField(null=True, blank=True)
+    advance_transaction_id = models.CharField(max_length=100, blank=True)
+    # Money the restaurant has to send back after a cancellation
+    refund_amount = models.PositiveIntegerField(null=True, blank=True)
+    refunded_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -398,11 +450,41 @@ class EventRequest(models.Model):
     def is_open(self):
         return self.status in self.OPEN_STATUSES
 
+    @property
+    def starts_at(self):
+        return timezone.make_aware(datetime.combine(self.date, self.start_time))
+
+    @property
+    def left_to_pay(self):
+        """What the customer pays on the day, after the advance."""
+        return (self.final_price or 0) - (self.advance_amount if self.advance_paid_at else 0)
+
+    @property
+    def can_cancel(self):
+        return self.is_open or (self.status == "confirmed" and self.starts_at > timezone.now())
+
+    @property
+    def refund_if_cancelled_now(self):
+        """The refund rule: more than EVENT_REFUND_HOURS before the event,
+        EVENT_REFUND_PERCENT of the advance comes back; later, nothing."""
+        if not self.advance_paid_at:
+            return 0
+        if self.starts_at - timezone.now() <= timedelta(hours=settings.EVENT_REFUND_HOURS):
+            return 0
+        return round(self.advance_amount * settings.EVENT_REFUND_PERCENT / 100)
+
+    def ask_for_advance(self, final_price):
+        """Set the price and give the customer EVENT_ADVANCE_HOURS to pay the advance."""
+        self.final_price = final_price
+        self.advance_amount = round(final_price * settings.EVENT_ADVANCE_PERCENT / 100)
+        self.advance_due_at = timezone.now() + timedelta(hours=settings.EVENT_ADVANCE_HOURS)
+        self.status = "awaiting_advance"
+
     def clean(self):
         if self.start_time and self.end_time and self.end_time <= self.start_time:
             raise ValidationError({"end_time": "The end time must be after the start time."})
-        if self.status == "confirmed" and not self.final_price:
-            raise ValidationError({"final_price": "Enter the final price to confirm this event."})
+        if self.status in ("awaiting_advance", "confirmed") and not self.final_price:
+            raise ValidationError({"final_price": "Enter the final price first."})
 
 
 # ---------------------------------------------------------------

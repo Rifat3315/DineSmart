@@ -44,28 +44,45 @@
       <h5 class="mb-3" id="events">My Events</h5>
       <div class="d-flex flex-column gap-3 mb-5">
         {% for event in events %}
-          <details class="order-row">
+          <details class="order-row"{% if event.status == 'awaiting_advance' %} open{% endif %}>
             <summary>
               <span>
                 <strong>{{ event.get_event_type_display }}</strong>, {{ event.guests }} guests
-                <span class="small d-block" style="color:var(--ink-soft);">{{ event.date|date:"j M Y" }}, {{ event.start_time|time:"g:i A" }}{% if event.end_time %} – {{ event.end_time|time:"g:i A" }}{% endif %}</span>
+                <span class="small d-block" style="color:var(--ink-soft);">{{ event.date|date:"j M Y" }}, {{ event.start_time|time:"g:i A" }}{% if event.end_time %} – {{ event.end_time|time:"g:i A" }}{% endif %} · {% if event.package %}{{ event.package.name }} package{% else %}Custom menu{% endif %}</span>
               </span>
               <span class="badge" style="{% if event.status == 'cancelled' %}background:var(--brick);{% elif event.status == 'confirmed' %}background:var(--leaf-deep);{% else %}background:var(--turmeric);color:var(--ink);{% endif %}">{{ event.get_status_display }}</span>
-              {% if event.final_price %}<strong>Tk {{ event.final_price }}</strong>{% endif %}
+              {% if event.final_price %}<strong>Tk {{ event.final_price }}</strong>{% elif event.estimated_total %}<strong>~ Tk {{ event.estimated_total }}</strong>{% endif %}
             </summary>
             <div class="order-row-body">
-              {% if event.status == 'new' %}<p class="mb-2">We will call you soon to plan the menu and price.</p>
+              {% if event.status == 'new' %}<p class="mb-2">We will call you soon to confirm the menu and price.</p>
               {% elif event.status == 'contacted' %}<p class="mb-2">We have talked to you and are preparing the final price.</p>
-              {% elif event.status == 'confirmed' %}<p class="mb-2">Your event is confirmed. To change something, please call us.</p>{% endif %}
-              <div style="color:var(--ink-soft);">
+              {% elif event.status == 'awaiting_advance' %}
+                <div class="event-estimate mb-2">
+                  <div class="d-flex justify-content-between"><span>Final price</span><span>Tk {{ event.final_price }}</span></div>
+                  <div class="d-flex justify-content-between"><span>Advance to pay now</span><strong>Tk {{ event.advance_amount }}</strong></div>
+                  <div class="small" style="color:var(--ink-soft);">Pay by {{ event.advance_due_at|date:"j M, g:i A" }}, or the request is cancelled.</div>
+                </div>
+                <form method="post" action="{% url 'pay_event_advance' event.id %}">
+                  {% csrf_token %}
+                  <button type="submit" class="btn-brick w-100">Pay advance Tk {{ event.advance_amount }} with SSLCommerz</button>
+                </form>
+              {% elif event.status == 'confirmed' %}
+                <p class="mb-2">Your event is confirmed.{% if event.advance_paid_at %} Advance paid: Tk {{ event.advance_amount }} ✓. Please pay the remaining Tk {{ event.left_to_pay }} on the day.{% endif %}</p>
+              {% elif event.status == 'cancelled' and event.refund_amount %}
+                <p class="mb-2">Refund: Tk {{ event.refund_amount }}{% if event.refunded_at %} (sent ✓){% else %} (we will send it to you){% endif %}.</p>
+              {% endif %}
+              <div class="mt-2" style="color:var(--ink-soft);">
+                {% if event.package %}Menu: {{ event.package.includes }}<br>{% endif %}
                 {% if event.budget %}Your budget: Tk {{ event.budget }}<br>{% endif %}
                 {% if event.details %}Your wishes: {{ event.details|linebreaksbr }}{% endif %}
               </div>
-              {% if event.is_open %}
-              <form method="post" action="{% url 'cancel_event' event.id %}" class="mt-2" onsubmit="return confirm('Cancel this event request?');">
+              {% if event.can_cancel %}
+              {% with refund=event.refund_if_cancelled_now %}
+              <form method="post" action="{% url 'cancel_event' event.id %}" class="mt-2" onsubmit="return confirm('{% if event.advance_paid_at %}{% if refund %}Cancel this event? You get Tk {{ refund }} of your advance back.{% else %}Cancel this event? It is less than {{ refund_hours }} hours before the event, so the advance is not refunded.{% endif %}{% else %}Cancel this event request?{% endif %}');">
                 {% csrf_token %}
-                <button type="submit" class="btn btn-sm btn-danger">Cancel Request</button>
+                <button type="submit" class="btn btn-sm btn-danger">{% if event.status == 'confirmed' %}Cancel Event{% else %}Cancel Request{% endif %}</button>
               </form>
+              {% endwith %}
               {% endif %}
             </div>
           </details>

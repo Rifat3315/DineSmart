@@ -24,26 +24,22 @@
     <div class="row g-4">
       {% for item in page %}
       <div class="col-6 col-md-4 col-lg-3">
-        <div class="dish-card">
-          <div class="img-wrap" style="background-image:url('{{ item.display_image }}');background-size:cover;background-position:center;color:transparent;">
+        <div class="dish-card{% if not item.is_available %} is-sold-out{% endif %}" data-dish="{{ item.id }}">
+          <div class="img-wrap" style="{% if item.display_image %}background-image:url('{{ item.display_image }}');background-size:cover;background-position:center;{% endif %}color:transparent;">
             {% if item.spice_level %}<span class="badge-spice" style="color:#fff;">{{ item.get_spice_level_display }}</span>{% endif %}
+            <span class="sold-out-tag"{% if item.is_available %} hidden{% endif %}>Sold out</span>
           </div>
           <div class="body">
             <span class="cat-tag">{{ item.category.name }}</span>
             <h5>{{ item.name }}</h5>
-            {% if item.review_count %}
-              <div class="small mb-1" style="color:var(--turmeric-deep);">
-                ★ {{ item.avg_rating|floatformat:1 }} <span style="color:var(--ink-soft);">({{ item.review_count }} review{{ item.review_count|pluralize }})</span>
-              </div>
-            {% else %}
-              <div class="small mb-1" style="color:var(--ink-soft);">No reviews yet</div>
-            {% endif %}
+            {% include "includes/stock_left.html" %}
+            {% include "includes/dish_rating.html" %}
             <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2">
               <span class="price">Tk {{ item.price|floatformat:0 }}</span>
               <form method="post" action="{% url 'add_to_cart' item.id %}" class="d-inline" data-add-to-cart>
                 {% csrf_token %}
                 <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                <button type="submit" class="btn btn-sm btn-brick">+ Cart</button>
+                <button type="submit" class="btn btn-sm btn-brick"{% if not item.is_available %} disabled{% endif %}>{% if item.is_available %}+ Cart{% else %}Sold out{% endif %}</button>
               </form>
             </div>
           </div>

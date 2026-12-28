@@ -23,7 +23,7 @@ from django.utils import timezone
 from . import payments
 from .forms import EventRequestForm
 from .models import (
-    Category, CustomerProfile, EventRequest, LoginAttempt, MenuItem, Order, OrderItem, Reservation, RestaurantTable,
+    Category, CustomerProfile, EventPackage, EventRequest, LoginAttempt, MenuItem, Order, OrderItem, Reservation, RestaurantTable,
     Review,
 )
 from .templatetags.dinesmart_admin import dashboard_data
@@ -229,8 +229,8 @@ class DishImageTests(TestCase):
     def test_staff_image_url_still_works(self):
         self.assertEqual(self.dish("Firni", "https://example.com/a.jpg"), "https://example.com/a.jpg")
 
-    def test_unknown_dish_gets_default_picture(self):
-        self.assertIn("img/menu/default-dish", self.dish("Something New"))
+    def test_unknown_dish_has_no_picture(self):
+        self.assertEqual(self.dish("Something New"), "")
 
 
 @plain_static
@@ -820,6 +820,19 @@ class RoleTests(TestCase):
             self.dish.refresh_from_db()
             self.assertEqual(self.dish.is_available, value == "1")
 
+    def test_admin_delete_keeps_dishes_from_past_orders(self):
+        self.client.force_login(self.admin)
+        order = Order.objects.create(customer=self.customer)
+        OrderItem.objects.create(order=order, menu_item=self.dish, quantity=1, unit_price=350)
+        unused = MenuItem.objects.create(category=self.category, name="Unused", price=10)
+
+        self.client.post(reverse("admin_menu_delete", args=[unused.id]))
+        self.assertFalse(MenuItem.objects.filter(id=unused.id).exists())
+
+        self.client.post(reverse("admin_menu_delete", args=[self.dish.id]))
+        self.dish.refresh_from_db()
+        self.assertFalse(self.dish.is_available)
+
     def test_customers_cannot_change_availability(self):
         self.client.force_login(self.customer)
         self.client.post(
@@ -869,7 +882,9 @@ class EventTests(TestCase):
         self.admin = User.objects.create_superuser("boss", password="x")
         self.url = reverse("plan_event")
         self.day = timezone.localdate() + timedelta(days=10)
+        self.standard = EventPackage.objects.get(name="Standard")    # from migration 0020
         self.data = {
+            "package": str(self.standard.id),
             "event_type": "birthday", "date": self.day.isoformat(), "start_time": "18:00",
             "end_time": "21:00", "guests": "40", "phone": "01712345678", "details": "Kacchi for everyone",
         }
@@ -941,8 +956,35 @@ class EventTests(TestCase):
         self.assertNotContains(page, "budget")
         required = [f.name for f in page.context["form"] if f.field.required]
         self.assertEqual(
-            required, ["event_type", "date", "start_time", "end_time", "guests", "phone"]
+            required, ["event_type", "date", "start_time", "end_time", "guests", "phone", "package"]
         )
+        self.assertContains(
+            page, "Standard (Most popular) — Tk 650 / person: Kacchi Biryani, Chicken Kebab, Borhani, Firni"
+        )
+        self.assertContains(page, "Basic — Tk 450 / person: Kacchi Biryani, Borhani, Firni")
+        self.assertContains(page, "Custom menu")
+        self.assertNotContains(page, "* Required")
+
+    def test_package_price_is_saved_with_the_request(self):
+        self.send()
+        event = EventRequest.objects.get()
+        self.assertEqual((event.package, event.price_per_person, event.estimated_total), (self.standard, 650, 26000))
+        # A later price change does not change this request
+        EventPackage.objects.filter(id=self.standard.id).update(price_per_person=999)
+        event.refresh_from_db()
+        self.assertEqual(event.estimated_total, 26000)
+
+    def test_custom_menu_has_no_package(self):
+        self.send(package="custom")
+        event = EventRequest.objects.get()
+        self.assertEqual((event.package, event.estimated_total), (None, None))
+
+    def test_unknown_or_hidden_package_is_rejected(self):
+        EventPackage.objects.filter(name="Premium").update(is_active=False)
+        premium = EventPackage.objects.get(name="Premium")
+        for wrong in ("", "999", "abc", str(premium.id)):
+            self.assertEqual(self.send(package=wrong).status_code, 200, wrong)
+        self.assertFalse(EventRequest.objects.exists())
 
     def test_staff_see_the_phone_given_for_the_event(self):
         self.send(phone="01898765432")
@@ -963,38 +1005,141 @@ class EventTests(TestCase):
             self.send()
         self.assertEqual(EventRequest.objects.count(), 3)
 
-    def test_customer_can_cancel_only_own_open_request(self):
-        mine, confirmed = self.make(), self.make(status="confirmed", final_price=1000)
+    def test_customer_can_cancel_only_own_coming_event(self):
+        mine = self.make()
+        over = self.make(status="confirmed", final_price=1000, date=timezone.localdate() - timedelta(days=1))
         other = self.make(customer=self.staff)
         self.client.force_login(self.customer)
-        for event in (mine, confirmed, other):
+        for event in (mine, over, other):
             self.client.post(reverse("cancel_event", args=[event.id]))
             event.refresh_from_db()
-        self.assertEqual([mine.status, confirmed.status, other.status], ["cancelled", "confirmed", "new"])
+        self.assertEqual([mine.status, over.status, other.status], ["cancelled", "confirmed", "new"])
+        self.assertIsNone(mine.refund_amount)
+
+    # ---------- Advance payment and refund ----------
+    def paid_event(self, days_ahead=10, hours=0):
+        start = timezone.localtime() + timedelta(days=days_ahead, hours=hours)
+        return self.make(
+            date=start.date(), start_time=start.time().replace(microsecond=0),
+            status="confirmed", final_price=20000, advance_amount=6000,
+            advance_paid_at=timezone.now(), advance_transaction_id="EV1-abc",
+        )
+
+    def test_refund_when_cancelled_more_than_a_day_before(self):
+        event = self.paid_event(days_ahead=2)
+        self.client.force_login(self.customer)
+        self.client.post(reverse("cancel_event", args=[event.id]))
+        event.refresh_from_db()
+        self.assertEqual((event.status, event.refund_amount), ("cancelled", 900))    # 15% of 6000
+        self.assertIn("Tk 900 back", mail.outbox[-1].body)
+
+    def test_no_refund_less_than_a_day_before(self):
+        event = self.paid_event(days_ahead=0, hours=5)
+        self.client.force_login(self.customer)
+        self.client.post(reverse("cancel_event", args=[event.id]))
+        event.refresh_from_db()
+        self.assertEqual((event.status, event.refund_amount), ("cancelled", None))
+
+    def test_restaurant_cancel_returns_the_whole_advance(self):
+        event = self.paid_event()
+        self.assertEqual(self.update(self.admin, event, "cancelled"), "cancelled")
+        self.assertEqual(event.refund_amount, 6000)
+        page = self.client.get(reverse("staff_dashboard"))
+        self.assertContains(page, "Refunds to send")
+        self.assertEqual(self.update(self.admin, event, "refunded"), "cancelled")
+        self.assertIsNotNone(event.refunded_at)
+        self.assertNotContains(self.client.get(reverse("staff_dashboard")), "Refunds to send")
+
+    def asked(self):
+        event = self.make()
+        self.update(self.admin, event, "awaiting_advance", final_price="20000")
+        return event
+
+    @override_settings(DEBUG=True, SSLCOMMERZ_STORE_ID="", SSLCOMMERZ_STORE_PASSWORD="")
+    def test_customer_pays_the_advance(self):
+        event = self.asked()
+        self.assertEqual((event.advance_amount, event.status), (6000, "awaiting_advance"))
+        self.client.force_login(self.customer)
+        self.assertContains(self.client.get(reverse("profile")), "Pay advance Tk 6000")
+        response = self.client.post(reverse("pay_event_advance", args=[event.id]))
+        self.assertRedirects(response, reverse("profile") + "#events")
+        event.refresh_from_db()
+        self.assertEqual(event.status, "confirmed")
+        self.assertIsNotNone(event.advance_paid_at)
+        self.assertIn("Tk 14000 on the day", mail.outbox[-1].body)
+
+    def test_late_advance_cancels_the_event(self):
+        from django.core.management import call_command
+        event = self.asked()
+        EventRequest.objects.filter(id=event.id).update(advance_due_at=timezone.now() - timedelta(minutes=1))
+        on_time = self.asked()
+        call_command("check_reservations", verbosity=0, stdout=StringIO())
+        event.refresh_from_db()
+        on_time.refresh_from_db()
+        self.assertEqual((event.status, on_time.status), ("cancelled", "awaiting_advance"))
+        self.assertIn("did not pay the advance", mail.outbox[-1].body)
+        self.client.force_login(self.customer)
+        self.client.post(reverse("pay_event_advance", args=[event.id]))
+        event.refresh_from_db()
+        self.assertIsNone(event.advance_paid_at)
+
+    def test_sslcommerz_advance_payment(self):
+        event = self.asked()
+        answer = {"status": "VALID", "tran_id": f"EV{event.id}-abc123", "amount": "6000.00",
+                  "currency_type": "BDT", "risk_level": "0"}
+        with patch("core.payments.validate", return_value=answer):
+            self.client.post(reverse("payment_callback", args=["ipn"]), {"val_id": "x"})
+        event.refresh_from_db()
+        self.assertEqual((event.status, event.advance_transaction_id), ("confirmed", f"EV{event.id}-abc123"))
+
+    def test_too_small_advance_payment_is_ignored(self):
+        event = self.asked()
+        answer = {"status": "VALID", "tran_id": f"EV{event.id}-abc123", "amount": "100.00",
+                  "currency_type": "BDT", "risk_level": "0"}
+        with patch("core.payments.validate", return_value=answer), self.assertLogs("core.views"):
+            self.client.post(reverse("payment_callback", args=["ipn"]), {"val_id": "x"})
+        event.refresh_from_db()
+        self.assertEqual(event.status, "awaiting_advance")
 
     # ---------- Staff and admin ----------
     def test_staff_can_only_mark_contacted(self):
         event = self.make()
-        self.assertEqual(self.update(self.staff, event, "confirmed", final_price="5000"), "new")
+        self.assertEqual(self.update(self.staff, event, "awaiting_advance", final_price="5000"), "new")
         self.assertEqual(self.update(self.staff, event, "cancelled"), "new")
         self.assertEqual(self.update(self.staff, event, "contacted"), "contacted")
         page = self.client.get(reverse("staff_dashboard"))
         self.assertContains(page, "01712345678")
         self.assertNotContains(page, "final_price")
 
-    def test_admin_confirms_with_a_price(self):
+    def test_admin_sets_the_price_and_asks_for_the_advance(self):
         event = self.make()
         for price in ("", "0", "-5", "abc", "²", "99999999999999"):
-            self.assertEqual(self.update(self.admin, event, "confirmed", final_price=price), "new", price)
-        self.assertEqual(self.update(self.admin, event, "confirmed", final_price="25000"), "confirmed")
-        self.assertEqual(event.final_price, 25000)
-        self.assertIn("Tk 25000", mail.outbox[-1].body)
+            self.assertEqual(self.update(self.admin, event, "awaiting_advance", final_price=price), "new", price)
+        self.assertEqual(self.update(self.admin, event, "awaiting_advance", final_price="25000"), "awaiting_advance")
+        self.assertEqual((event.final_price, event.advance_amount), (25000, 7500))
+        hours = (event.advance_due_at - timezone.now()).total_seconds() / 3600
+        self.assertAlmostEqual(hours, 24, delta=0.1)
+        self.assertIn("advance of Tk 7500", mail.outbox[-1].body)
         self.client.force_login(self.customer)
         self.assertContains(self.client.get(reverse("profile")), "Tk 25000")
 
-    def test_cancelled_event_cannot_be_confirmed(self):
+    def test_cancelled_event_cannot_be_asked_for_advance(self):
         event = self.make(status="cancelled")
-        self.assertEqual(self.update(self.admin, event, "confirmed", final_price="5000"), "cancelled")
+        self.assertEqual(self.update(self.admin, event, "awaiting_advance", final_price="5000"), "cancelled")
+
+    def test_admin_panel_keeps_the_notice_rule_for_new_events(self):
+        self.client.force_login(self.admin)
+        tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
+        data = {**self.data, "customer": self.customer.id, "status": "new", "date": tomorrow, "guests": "5"}
+        response = self.client.post(reverse("admin:core_eventrequest_add"), data)
+        self.assertContains(response, "or later")
+        self.assertContains(response, "Events are for 8 to 300 guests")
+        self.assertFalse(EventRequest.objects.exists())
+        # An old event in the past can still be changed
+        old = self.make(date=timezone.localdate() - timedelta(days=5))
+        url = reverse("admin:core_eventrequest_change", args=[old.id])
+        changed = {**data, "date": old.date.isoformat(), "guests": "40", "status": "cancelled"}
+        self.assertEqual(self.client.post(url, changed).status_code, 302)
 
     def test_customers_cannot_change_status(self):
         self.assertEqual(self.update(self.customer, self.make(), "contacted"), "new")
@@ -1046,9 +1191,12 @@ class MenuPageTests(TestCase):
             self.assertEqual(self.client.get(self.url, query).status_code, 200)
         self.assertNotContains(self.client.get(self.url, {"q": "<b>x"}), "<b>x")
 
-    def test_sold_out_dishes_are_hidden(self):
-        MenuItem.objects.filter(category__slug="drinks").update(is_available=False)
-        self.assertContains(self.client.get(self.url, {"category": "drinks"}), "No dishes found")
+    def test_sold_out_dishes_are_shown_greyed_out_at_the_end(self):
+        MenuItem.objects.filter(name="Pizza 00").update(is_available=False)
+        self.assertEqual(self.names(q="00"), ["Drinks 00", "Pizza 00"])
+        page = self.client.get(self.url, {"q": "Pizza 00"})
+        self.assertContains(page, "is-sold-out")
+        self.assertContains(page, "disabled>Sold out</button>")
 
 
 @plain_static
@@ -1550,11 +1698,273 @@ class OfflineFilesTests(TestCase):
         with tempfile.TemporaryDirectory() as folder:
             fake = patch("urllib.request.urlopen").start()
             self.addCleanup(patch.stopall)
-            fake.return_value.__enter__.return_value.read.return_value = b"file-bytes"
+            fake.return_value.__enter__.return_value.read.return_value = (
+                b"body{}\n/*# sourceMappingURL=a.css.map */"
+            )
             with override_settings(STATICFILES_DIRS=[Path(folder)],
                                    ONLINE_FILES={"vendor/a.css": "https://x/a.css"}):
                 call_command("download_offline_files", stdout=StringIO(), stderr=StringIO())
-                self.assertEqual((Path(folder) / "vendor/a.css").read_bytes(), b"file-bytes")
+                self.assertEqual((Path(folder) / "vendor/a.css").read_bytes(), b"body{}\n")
                 out = StringIO()
                 call_command("download_offline_files", stdout=out, stderr=StringIO())
                 self.assertIn("Already saved", out.getvalue())
+
+
+class OnlineSettingsTests(TestCase):
+    def test_https_site_is_trusted_for_forms(self):
+        import importlib
+        import os
+        from dinesmart_project import settings as project_settings
+        env = {"ALLOWED_HOSTS": "kanta.pythonanywhere.com", "SITE_URL": "https://kanta.pythonanywhere.com"}
+        with patch.dict(os.environ, env):
+            online = importlib.reload(project_settings)
+            self.assertIn("kanta.pythonanywhere.com", online.ALLOWED_HOSTS)
+            self.assertEqual(online.CSRF_TRUSTED_ORIGINS, ["https://kanta.pythonanywhere.com"])
+        importlib.reload(project_settings)
+
+
+class CollectStaticTests(TestCase):
+    def test_collectstatic_works_with_the_online_storage(self):
+        import tempfile
+        from django.core.management import call_command
+        with tempfile.TemporaryDirectory() as folder:
+            with override_settings(STATIC_ROOT=folder,
+                                   STATICFILES_STORAGE="whitenoise.storage.CompressedManifestStaticFilesStorage"):
+                call_command("collectstatic", "--noinput", stdout=StringIO(), stderr=StringIO())
+
+
+@plain_static
+class StockTests(TestCase):
+    def setUp(self):
+        food = Category.objects.create(name="Main", slug="main")
+        self.kacchi = MenuItem.objects.create(category=food, name="Kacchi Biryani", price=350, stock=3)
+        self.borhani = MenuItem.objects.create(category=food, name="Borhani", price=60, stock=None)    # unlimited
+        self.customer = User.objects.create_user("c@example.com", "c@example.com", "x")
+        CustomerProfile.objects.create(user=self.customer, phone="01712345678")
+        self.staff = User.objects.create_user("staff", password="x", is_staff=True)
+
+    def add(self, dish, quiet=False):
+        headers = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"} if quiet else {}
+        return self.client.post(reverse("add_to_cart", args=[dish.id]), **headers)
+
+    def cart(self):
+        return self.client.session.get("cart", {})
+
+    def order(self):
+        self.client.force_login(self.customer)
+        return self.client.post(reverse("checkout"), {"payment_method": "cod", "delivery_address": "Dhaka"})
+
+    def test_cart_stops_at_the_stock(self):
+        for _ in range(3):
+            self.add(self.kacchi)
+        response = self.add(self.kacchi, quiet=True)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["error"], "Sorry, only 3 Kacchi Biryani left.")
+        self.assertEqual(self.cart(), {str(self.kacchi.id): 3})
+        page = self.client.get(reverse("cart"))
+        self.assertContains(page, "Only 3 left")
+        self.assertContains(page, 'disabled title="No more left"')
+
+    @override_settings(CART_MAX_PER_ITEM=2)
+    def test_unlimited_dish_has_the_general_limit(self):
+        self.add(self.borhani)
+        self.add(self.borhani)
+        self.assertEqual(self.add(self.borhani, quiet=True).json()["error"], "You can order up to 2 Borhani at a time.")
+        self.assertEqual(self.cart(), {str(self.borhani.id): 2})
+
+    def test_sold_out_or_unknown_dish_cannot_be_added(self):
+        MenuItem.objects.filter(id=self.kacchi.id).update(stock=0, is_available=False)
+        self.assertEqual(self.add(self.kacchi, quiet=True).status_code, 409)
+        self.client.post(reverse("add_to_cart", args=[999]))
+        self.assertEqual(self.cart(), {})
+
+    def test_order_takes_from_the_stock_and_cancel_gives_it_back(self):
+        for _ in range(3):
+            self.add(self.kacchi)
+        self.add(self.borhani)
+        self.order()
+        self.kacchi.refresh_from_db()
+        self.assertEqual((self.kacchi.stock, self.kacchi.is_available), (0, False))
+        self.borhani.refresh_from_db()
+        self.assertIsNone(self.borhani.stock)
+
+        order = Order.objects.get()
+        self.client.post(reverse("cancel_order", args=[order.id]))
+        self.kacchi.refresh_from_db()
+        self.assertEqual((self.kacchi.stock, self.kacchi.is_available), (3, True))
+
+    def test_staff_cancel_gives_the_stock_back_once(self):
+        self.add(self.kacchi)
+        self.order()
+        order = Order.objects.get()
+        self.client.force_login(self.staff)
+        for _ in range(2):
+            self.client.post(reverse("staff_update_order", args=[order.id, "cancelled"]))
+        self.kacchi.refresh_from_db()
+        self.assertEqual(self.kacchi.stock, 3)
+
+    def test_someone_bought_it_first(self):
+        for _ in range(3):
+            self.add(self.kacchi)
+        MenuItem.objects.filter(id=self.kacchi.id).update(stock=1)    # another customer ordered 2
+        response = self.order()
+        self.assertRedirects(response, reverse("cart"))
+        self.assertFalse(Order.objects.exists())
+        self.assertEqual(self.cart(), {str(self.kacchi.id): 1})
+        self.kacchi.refresh_from_db()
+        self.assertEqual(self.kacchi.stock, 1)
+
+    def stock(self, dish, **data):
+        self.client.force_login(self.staff)
+        self.client.post(reverse("staff_update_stock", args=[dish.id]), data)
+        dish.refresh_from_db()
+        return dish.stock, dish.is_available
+
+    def test_staff_change_the_stock(self):
+        self.assertEqual(self.stock(self.kacchi, stock="10"), (10, True))
+        self.assertEqual(self.stock(self.kacchi, change="-1"), (9, True))
+        self.assertEqual(self.stock(self.kacchi, change="+5"), (14, True))
+        self.assertEqual(self.stock(self.kacchi, stock="0"), (0, False))
+        self.assertEqual(self.stock(self.kacchi, stock="2"), (2, True))
+        self.assertEqual(self.stock(self.kacchi, stock=""), (None, True))
+        self.assertEqual(self.stock(self.borhani, change="-1"), (None, True))    # unlimited stays
+        for wrong in ("-3", "abc", "1.5", "²", "9999999"):
+            self.assertEqual(self.stock(self.kacchi, stock=wrong), (None, True), wrong)
+
+    def test_customers_cannot_change_the_stock(self):
+        self.client.force_login(self.customer)
+        self.client.post(reverse("staff_update_stock", args=[self.kacchi.id]), {"stock": "99"})
+        self.kacchi.refresh_from_db()
+        self.assertEqual(self.kacchi.stock, 3)
+
+    def test_sold_out_by_stock_needs_a_number_first(self):
+        self.stock(self.kacchi, stock="0")
+        self.client.post(reverse("staff_menu_availability", args=[self.kacchi.id]), {"available": "1"})
+        self.kacchi.refresh_from_db()
+        self.assertFalse(self.kacchi.is_available)
+
+    def test_new_dish_starts_with_50(self):
+        dish = MenuItem.objects.create(category=self.kacchi.category, name="Firni", price=80)
+        self.assertEqual((dish.stock, dish.cart_limit), (50, 50))
+        self.assertContains(self.client.get(reverse("menu")), "Only 50 left")
+
+    def test_menu_shows_what_is_left(self):
+        page = self.client.get(reverse("menu"))
+        self.assertContains(page, "Only 3 left")
+        self.assertContains(page, '<span class="stock-left" hidden></span>', count=1)    # Borhani
+        self.assertEqual(
+            self.client.get(reverse("menu_stock")).json()[str(self.kacchi.id)],
+            {"stock": 3, "available": True},
+        )
+
+
+@plain_static
+class PackageTests(TestCase):
+    def setUp(self):
+        self.staff = User.objects.create_user("staff", password="x", is_staff=True)
+        self.customer = User.objects.create_user("c", password="x")
+        self.standard = EventPackage.objects.get(name="Standard")    # from migration 0020
+
+    def save(self, user, package=None, **data):
+        self.client.force_login(user)
+        url = reverse("staff_save_package", args=[package.id]) if package else reverse("staff_add_package")
+        return self.client.post(url, data)
+
+    def test_staff_change_the_price_and_dishes(self):
+        self.save(self.staff, self.standard, name="Standard", price_per_person="700",
+                  includes="Kacchi Biryani, Firni", is_active="on")
+        self.standard.refresh_from_db()
+        self.assertEqual((self.standard.price_per_person, self.standard.includes), (700, "Kacchi Biryani, Firni"))
+        self.assertFalse(self.standard.is_popular)    # box not ticked
+
+    def test_staff_add_a_package_and_only_one_is_popular(self):
+        self.save(self.staff, name="Family", price_per_person="550", includes="Morog Polao, Borhani",
+                  is_popular="on", is_active="on")
+        family = EventPackage.objects.get(name="Family")
+        self.assertTrue(family.is_popular)
+        self.assertEqual(list(EventPackage.objects.filter(is_popular=True)), [family])
+        page = self.client.get(reverse("plan_event"))
+        self.assertContains(page, "Family (Most popular) — Tk 550 / person")
+
+    def test_hidden_package_is_not_offered(self):
+        self.save(self.staff, self.standard, name="Standard", price_per_person="650", includes="Kacchi")
+        page = self.client.get(reverse("plan_event"))
+        self.assertNotContains(page, "Tk 650 / person")
+        self.assertContains(page, "Basic — Tk 450 / person")
+
+    def test_wrong_values_change_nothing(self):
+        for data in ({"name": "", "price_per_person": "500", "includes": "x"},
+                     {"name": "A", "price_per_person": "0", "includes": "x"},
+                     {"name": "A", "price_per_person": "abc", "includes": "x"},
+                     {"name": "A", "price_per_person": "500", "includes": ""}):
+            self.save(self.staff, self.standard, **data)
+        self.standard.refresh_from_db()
+        self.assertEqual(self.standard.price_per_person, 650)
+
+    def test_customers_cannot_change_packages(self):
+        self.save(self.customer, self.standard, name="Cheap", price_per_person="1", includes="x")
+        self.standard.refresh_from_db()
+        self.assertEqual(self.standard.name, "Standard")
+
+    def test_dashboard_shows_the_packages(self):
+        self.client.force_login(self.staff)
+        page = self.client.get(reverse("staff_dashboard"))
+        self.assertContains(page, "Event packages")
+        self.assertContains(page, 'value="Kacchi Biryani, Chicken Kebab, Borhani, Firni"')
+
+
+@plain_static
+class UserAdminTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser("boss", "boss@example.com", "x")
+        self.client.force_login(self.admin)
+
+    def test_user_page_shows_only_what_we_use(self):
+        page = self.client.get(reverse("admin:auth_user_change", args=[self.admin.id]))
+        for shown in ("Personal info", "Can log in to the staff dashboard", "Can do everything"):
+            self.assertContains(page, shown)
+        for hidden in ("User permissions", "Important dates", "Last name", 'name="groups"'):
+            self.assertNotContains(page, hidden)
+
+    def test_admin_tick_also_gives_staff(self):
+        user = User.objects.create_user("kanta", "kanta@example.com", "x")
+        url = reverse("admin:auth_user_change", args=[user.id])
+        data = {"username": "kanta", "first_name": "Kanta", "email": "kanta@example.com",
+                "is_active": "on", "is_superuser": "on"}
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        user.refresh_from_db()
+        self.assertTrue(user.is_staff and user.is_superuser)
+
+
+@plain_static
+class HomeRatingAndEmailTests(TestCase):
+    def test_home_cards_show_the_rating_and_sales_order_stays_right(self):
+        food = Category.objects.create(name="Main", slug="main")
+        kacchi = MenuItem.objects.create(category=food, name="Kacchi Biryani", price=350)
+        polao = MenuItem.objects.create(category=food, name="Morog Polao", price=280)
+        buyer = User.objects.create_user("b", password="x")
+        order = Order.objects.create(customer=buyer, status="delivered")
+        OrderItem.objects.create(order=order, menu_item=polao, quantity=3, unit_price=280)
+        OrderItem.objects.create(order=order, menu_item=kacchi, quantity=2, unit_price=350)
+        # Three reviews on kacchi must not make it look like 6 sold
+        for n, stars in enumerate((5, 4, 3)):
+            Review.objects.create(customer=User.objects.create_user(f"r{n}", password="x"),
+                                  menu_item=kacchi, rating=stars, comment="ok")
+        page = self.client.get(reverse("home"))
+        self.assertEqual([d.name for d in page.context["featured"]], ["Morog Polao", "Kacchi Biryani"])
+        self.assertContains(page, "★ 4.0")
+        self.assertContains(page, "(3 reviews)")
+        self.assertContains(page, "No reviews yet")
+
+    def test_send_emails_switch(self):
+        import importlib
+        import os
+        from dinesmart_project import settings as project_settings
+        gmail = {"EMAIL_HOST_USER": "a@gmail.com", "EMAIL_HOST_PASSWORD": "x"}
+        try:
+            with patch.dict(os.environ, {**gmail, "SEND_EMAILS": "1"}):
+                self.assertIn("smtp", importlib.reload(project_settings).EMAIL_BACKEND)
+            with patch.dict(os.environ, {**gmail, "SEND_EMAILS": "0"}):
+                self.assertIn("console", importlib.reload(project_settings).EMAIL_BACKEND)
+        finally:
+            importlib.reload(project_settings)

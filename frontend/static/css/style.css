@@ -768,3 +768,58 @@ button.chat-ai-label:hover{
 .page-numbers a{border:1.5px solid var(--line);}
 .page-numbers a:hover{border-color:var(--ink);}
 .page-numbers .active{background:var(--ink);color:var(--paper);}
+
+/* ---------- Plan Your Event ---------- */
+#id_package{text-overflow:ellipsis;}    /* long package names end in "..." */
+.event-estimate{
+    display:flex;
+    flex-direction:column;
+    gap:.25rem;
+    padding:.8rem 1rem;
+    border-radius:8px;
+    background:#fff;
+    border:1px solid var(--line);
+}
+.event-estimate strong{color:var(--brick);font-size:1.15rem;}
+
+/* ---------- Stock on dish cards ---------- */
+.stock-left{
+    display:inline-block;
+    margin-bottom:.25rem;
+    padding:.1rem .55rem;
+    border-radius:20px;
+    background:#FFF0E0;
+    color:var(--turmeric-deep);
+    font-size:.75rem;
+    font-weight:600;
+}
+.sold-out-tag{
+    position:absolute;
+    top:.6rem;
+    right:.6rem;
+    padding:.15rem .65rem;
+    border-radius:20px;
+    background:var(--ink);
+    color:#fff;
+    font-size:.75rem;
+    font-weight:600;
+}
+.dish-card.is-sold-out .img-wrap{filter:grayscale(1);opacity:.6;}
+.dish-card.is-sold-out .btn-brick,
+.dish-card .btn-brick:disabled{background:#9AA5AD;border-color:#9AA5AD;color:#fff;opacity:1;}
+
+/* Short message after "+ Cart", e.g. when no more are left */
+.cart-note{
+    position:fixed;
+    left:50%;
+    bottom:24px;
+    transform:translateX(-50%);
+    z-index:2000;
+    max-width:90vw;
+    padding:.6rem 1.1rem;
+    border-radius:8px;
+    background:var(--ink);
+    color:#fff;
+    font-size:.88rem;
+    box-shadow:var(--shadow);
+}

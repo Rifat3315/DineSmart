@@ -5,7 +5,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from .accounts import clean_phone
-from .models import EventRequest
+from .models import EventPackage, EventRequest
 
 
 def _hour_field(label, hours, initial):
@@ -25,6 +25,10 @@ class EventRequestForm(forms.ModelForm):
     MAX_GUESTS = settings.EVENT_MAX_GUESTS
     NOTICE_DAYS = settings.EVENT_NOTICE_DAYS
     MIN_HOURS = settings.EVENT_MIN_HOURS
+    ADVANCE_PERCENT = settings.EVENT_ADVANCE_PERCENT
+    ADVANCE_HOURS = settings.EVENT_ADVANCE_HOURS
+    REFUND_PERCENT = settings.EVENT_REFUND_PERCENT
+    REFUND_HOURS = settings.EVENT_REFUND_HOURS
 
     start_time = _hour_field(
         "Start time",
@@ -40,12 +44,14 @@ class EventRequestForm(forms.ModelForm):
         label="Phone number",
         widget=forms.TextInput(attrs={"type": "tel", "placeholder": "01XXXXXXXXX"}),
     )
+    # A package id, or "custom" for a menu planned with the admin
+    package = forms.ChoiceField(label="Package")
 
-    # Two fields per row on the page; "details" gets a full row
     field_order = [
         "event_type", "date",
         "start_time", "end_time",
         "guests", "phone",
+        "package",
         "details",
     ]
 
@@ -55,18 +61,24 @@ class EventRequestForm(forms.ModelForm):
         labels = {
             "event_type": "Type of event",
             "guests": "Number of guests",
-            "details": "Menu, decoration or other wishes (optional)",
+            "details": "Your menu wishes (optional)",
         }
         widgets = {
             "date": forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
             "details": forms.Textarea(attrs={
-                "rows": 4, "maxlength": 1000,
-                "placeholder": "For example: Kacchi for everyone, a cake table, balloons",
+                "rows": 3, "maxlength": 1000,
+                "placeholder": "For example: Kacchi, Beef Rezala, a cake table",
             }),
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.packages = list(EventPackage.objects.filter(is_active=True))
+        self.fields["package"].choices = [
+            ("", "Choose..."),
+            *[(str(p.id), self.package_label(p)) for p in self.packages],
+            ("custom", "Custom menu — we plan it with you"),
+        ]
         self.fields["event_type"].choices = [("", "Choose..."), *EventRequest.TYPE_CHOICES]
         self.first_day = timezone.localdate() + timedelta(days=self.NOTICE_DAYS)
         self.fields["date"].widget.attrs["min"] = self.first_day.isoformat()
@@ -74,6 +86,29 @@ class EventRequestForm(forms.ModelForm):
         for field in self.fields.values():
             select = isinstance(field.widget, forms.Select)
             field.widget.attrs["class"] = "form-select" if select else "form-control"
+
+    @staticmethod
+    def package_label(package):
+        """E.g. "Standard (Most popular) — Tk 650 / person: Kacchi Biryani, Borhani"."""
+        popular = " (Most popular)" if package.is_popular else ""
+        return f"{package.name}{popular} — Tk {package.price_per_person} / person: {package.includes}"
+
+    def clean_package(self):
+        """Returns the chosen EventPackage, or None for a custom menu."""
+        value = self.cleaned_data["package"]
+        if value == "custom":
+            return None
+        return next(p for p in self.packages if str(p.id) == value)
+
+    def save(self, commit=True):
+        event = super().save(commit=False)
+        event.package = self.cleaned_data["package"]
+        if event.package:
+            event.price_per_person = event.package.price_per_person
+            event.estimated_total = event.price_per_person * event.guests
+        if commit:
+            event.save()
+        return event
 
     def clean_date(self):
         date = self.cleaned_data["date"]

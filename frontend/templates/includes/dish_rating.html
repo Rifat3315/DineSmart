@@ -1,0 +1,8 @@
+{# Star rating under a dish name. Needs "item" with avg_rating and review_count. #}
+{% if item.review_count %}
+  <div class="small mb-1" style="color:var(--turmeric-deep);">
+    ★ {{ item.avg_rating|floatformat:1 }} <span style="color:var(--ink-soft);">({{ item.review_count }} review{{ item.review_count|pluralize }})</span>
+  </div>
+{% else %}
+  <div class="small mb-1" style="color:var(--ink-soft);">No reviews yet</div>
+{% endif %}
