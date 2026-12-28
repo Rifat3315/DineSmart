@@ -426,11 +426,8 @@ def checkout(request):
             messages.error(request, "Please enter a valid phone number, e.g. 01712345678.")
             return redirect('cart')
 
-    # 1. Create the order and its items (all saved, or nothing)
-
+    # 1. A dish may have been sold out or deleted after it was put in the cart
     ids = [int(i) for i in cart.keys()]
-
-    # A dish may have been sold out or deleted after it was put in the cart
     available = {
         str(i) for i in
         MenuItem.objects.filter(id__in=ids, is_available=True).values_list('id', flat=True)
@@ -444,6 +441,7 @@ def checkout(request):
         )
         return redirect('cart')
 
+    # 2. Create the order and its items and take them from the stock (all saved, or nothing)
     try:
         with transaction.atomic():
             # Lock the dishes (in id order, so two orders never wait on each
@@ -1006,7 +1004,7 @@ def cancel_reservation(request, reservation_id):
 
 
 # ---------------------------------------------------------------
-# Special events: request -> staff call -> admin sets price and confirms
+# Special events: request -> staff call -> admin sets the price -> customer pays the advance
 # ---------------------------------------------------------------
 def plan_event(request):
     """Anyone can read the page; sending a request needs a login."""
@@ -1492,7 +1490,8 @@ def staff_dashboard(request):
 
 # ---------------------------------------------------------------
 # Who may do what with the menu:
-#   staff  - see it, and mark a dish as sold out / available
+#   staff  - see it, mark a dish as sold out / available, change the stock
+#            and the event packages
 #   admin  - also add, edit and delete dishes
 # ---------------------------------------------------------------
 def staff_menu_availability(request, item_id):

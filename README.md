@@ -39,7 +39,8 @@ chatbot assistant.
 - Separate staff login (`/staff/login/`) with email, independent from the customer-facing site
 - Call customers about event requests (only an admin can set the price, which asks the customer for the advance)
 - Set the stock of each dish; the open menu pages update within 30 seconds
-- See the menu and mark dishes as sold out / available (only an admin can add, edit or delete dishes)
+- See the menu, mark dishes as sold out / available and change their stock (only an admin can add, edit or delete dishes)
+- Change the event packages and their prices
 - Accept or reject incoming orders
 - Advance orders through Preparing → Ready → Delivered
 - Confirm or reject table reservation requests

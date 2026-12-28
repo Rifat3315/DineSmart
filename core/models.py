@@ -366,8 +366,8 @@ class Reservation(models.Model):
 # Special events (birthday, corporate...)
 #
 # Not a table booking: guests, menu and price differ every time. So the
-# customer sends a request, staff call them, and an admin sets the final
-# price and confirms.
+# customer sends a request, staff call them, an admin sets the final price,
+# and the customer confirms it by paying the advance online.
 # ---------------------------------------------------------------
 class EventPackage(models.Model):
     """A ready event menu with a price per guest, managed by the admin."""

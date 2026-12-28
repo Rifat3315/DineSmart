@@ -359,7 +359,7 @@ class ReviewAdmin(admin.ModelAdmin):
     )
 
 
-# Every list in the admin panel (users, groups and all of Core) shows
+# Every list in the admin panel (users and all of Core) shows
 # ADMIN_ITEMS_PER_PAGE rows per page, unless it sets its own number.
 for model_admin in admin.site._registry.values():
     if model_admin.list_per_page == admin.ModelAdmin.list_per_page:
