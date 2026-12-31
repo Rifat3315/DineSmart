@@ -1,3 +1,4 @@
+import csv
 from datetime import timedelta
 
 from django import forms
@@ -6,7 +7,10 @@ from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import Group, User
 from django.core.mail import send_mail
 from django.conf import settings
+from django.http import HttpResponse
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import format_html
 
 from .models import (
     Category,
@@ -16,9 +20,11 @@ from .models import (
     MenuItem,
     Order,
     OrderItem,
+    Payment,
     RestaurantTable,
     Reservation,
     Review,
+    paid_orders,
 )
 
 admin.site.site_header = "DineSmart Admin"
@@ -360,6 +366,181 @@ class ReviewAdmin(admin.ModelAdmin):
     list_filter = (
         "rating",
     )
+
+
+class PaymentStateFilter(admin.SimpleListFilter):
+    """Paid / Due / Cancelled, with the same rule as Order.payment_state."""
+    title = "payment"
+    parameter_name = "payment"
+    TABS = (("paid", "Paid"), ("due", "Due"), ("cancelled", "Cancelled"))
+
+    def lookups(self, request, model_admin):
+        return self.TABS
+
+    def queryset(self, request, queryset):
+        return filter_by_state(queryset, self.value())
+
+
+def filter_by_state(queryset, state):
+    if state == "paid":
+        return queryset.filter(paid_orders())
+    if state == "due":
+        return queryset.exclude(paid_orders()).exclude(status="cancelled")
+    if state == "cancelled":
+        return queryset.filter(status="cancelled")
+    return queryset
+
+
+@admin.register(Payment)
+class PaymentAdmin(admin.ModelAdmin):
+    """Every order as a payment, newest first, with its invoice. The actions:
+    Delete and Check SSLCommerz for an admin, Export CSV for anyone who sees the list."""
+    change_list_template = "admin/core/payment/change_list.html"
+    actions = ["check_sslcommerz", "export_csv"]
+    list_display = ("receipt", "customer_name", "amount", "paid_with", "state", "date", "invoice")
+    list_display_links = None
+    list_filter = (PaymentStateFilter, "payment_method", "created_at")
+    search_fields = ("transaction_id", "customer__first_name", "customer__email", "customer__username")
+    date_hierarchy = None
+
+    def get_queryset(self, request):
+        return (
+            super().get_queryset(request)
+            .select_related("customer", "customer__customer_profile")
+            .prefetch_related("items")
+        )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.has_perm("core.delete_order")
+
+    def has_manage_permission(self, request):
+        return request.user.has_perm("core.change_order")
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if "delete_selected" in actions:   # Django's own, shown as just "Delete"
+            function, name, _ = actions["delete_selected"]
+            actions["delete_selected"] = (function, name, "Delete")
+        return actions
+
+    @admin.action(description="Check SSLCommerz", permissions=["manage"])
+    def check_sslcommerz(self, request, queryset):
+        """Ask SSLCommerz again about the selected online payments. A payment it
+        confirms is checked like a normal one (amount, fraud risk) and marked paid."""
+        from . import payments
+        from .views import _confirm_payment
+
+        if not payments.is_configured():
+            self.message_user(request, "SSLCommerz is not set up in .env.", messages.ERROR)
+            return
+        confirmed = not_paid = no_payment = 0
+        for order in queryset.filter(payment_method="sslcommerz"):
+            if not order.transaction_id:
+                no_payment += 1
+                continue
+            try:
+                record = payments.find_payment(order.transaction_id)
+            except payments.PaymentError as error:
+                self.message_user(request, str(error), messages.ERROR)
+                return
+            if record and record.get("val_id"):
+                _confirm_payment(record["val_id"])
+                confirmed += 1
+            else:
+                not_paid += 1
+        self.message_user(
+            request,
+            f"SSLCommerz: {confirmed} paid, {not_paid} not paid, {no_payment} without a payment yet "
+            "(cash orders are skipped).",
+            messages.SUCCESS,
+        )
+
+    @admin.action(description="Export CSV", permissions=["view"])
+    def export_csv(self, request, queryset):
+        response = HttpResponse(content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = 'attachment; filename="dinesmart-payments.csv"'
+        response.write("\ufeff")   # so Excel shows Bangla names correctly
+        writer = csv.writer(response)
+        writer.writerow(["Receipt No", "Customer", "Phone", "Email", "Amount (Tk)",
+                         "Payment", "Status", "Transaction ID", "Date"])
+        for order in queryset:
+            profile = getattr(order.customer, "customer_profile", None)
+            writer.writerow([
+                order.receipt_no,
+                order.customer.get_full_name() or order.customer.username,
+                profile.phone if profile else "",
+                order.customer.email,
+                f"{order.total:.0f}",
+                "Online (SSLCommerz)" if order.payment_method == "sslcommerz" else order.get_payment_method_display(),
+                order.payment_state.capitalize(),
+                order.transaction_id,
+                timezone.localtime(order.created_at).strftime("%Y-%m-%d %I:%M %p"),
+            ])
+        return response
+
+    def changelist_view(self, request, extra_context=None):
+        # The tabs on top: All / Paid / Due / Cancelled with their numbers
+        orders = Order.objects.all()
+        tabs = [("", "All", orders.count())] + [
+            (key, label, filter_by_state(orders, key).count()) for key, label in PaymentStateFilter.TABS
+        ]
+        extra_context = {
+            **(extra_context or {}),
+            "payment_tabs": tabs,
+            "current_tab": request.GET.get("payment", ""),
+        }
+        return super().changelist_view(request, extra_context)
+
+    @admin.display(description="Receipt No.")
+    def receipt(self, order):
+        return format_html('<span class="ds-receipt">{}</span>', order.receipt_no)
+
+    @admin.display(description="Customer")
+    def customer_name(self, order):
+        profile = getattr(order.customer, "customer_profile", None)
+        return format_html(
+            "<strong>{}</strong><br><small>{}</small>",
+            order.customer.get_full_name() or order.customer.username,
+            profile.phone if profile else order.customer.email,
+        )
+
+    @admin.display(description="Amount")
+    def amount(self, order):
+        return f"Tk {order.total:,.0f}"
+
+    @admin.display(description="Payment")
+    def paid_with(self, order):
+        if order.payment_method == "cod":
+            return "Cash on Delivery"
+        return format_html(
+            "Online · SSLCommerz<br><small>{}</small>",
+            f"TrxID: {order.transaction_id}" if order.transaction_id else "",
+        )
+
+    @admin.display(description="Status")
+    def state(self, order):
+        return format_html(
+            '<span class="ds-pay ds-pay-{}">{}</span>',
+            order.payment_state, order.payment_state.capitalize(),
+        )
+
+    @admin.display(description="Date", ordering="created_at")
+    def date(self, order):
+        return format_html(
+            "{}<br><small>{}</small>",
+            timezone.localtime(order.created_at).strftime("%d %b %y"),
+            timezone.localtime(order.created_at).strftime("%I:%M %p"),
+        )
+
+    @admin.display(description="Invoice")
+    def invoice(self, order):
+        return format_html('<a href="{}">View invoice</a>', reverse("order_invoice", args=[order.id]))
 
 
 # Every list in the admin panel (users and all of Core) shows

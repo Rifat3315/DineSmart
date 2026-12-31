@@ -35,6 +35,7 @@
     <a href="#events">Events{% if event_requests %}<b>{{ event_requests|length }}</b>{% endif %}</a>
     <a href="#packages">Event packages</a>
     <a href="#menu">Menu items</a>
+    <a href="#payments">Payments</a>
   </nav>
 
   <main id="content">
@@ -220,6 +221,33 @@
       </div>
     </section>
 
+    <!-- ===================== PAYMENTS ===================== -->
+    <section id="payments">
+      <h2 class="st-title">Payments</h2>
+      <div class="ds-card">
+        <div class="ds-scroll">
+          <table class="st-payments">
+            <thead><tr><th>Receipt No.</th><th>Customer</th><th class="ds-num">Amount</th><th>Payment</th><th>Status</th><th>Date</th><th>Invoice</th></tr></thead>
+            <tbody data-paged>
+              {% for o in payments %}
+              <tr>
+                <td><span class="ds-receipt">{{ o.receipt_no }}</span></td>
+                <td><strong>{{ o.customer.get_full_name|default:o.customer.username }}</strong><br><small class="st-muted">{{ o.customer.customer_profile.phone|default:o.customer.email }}</small></td>
+                <td class="ds-num">Tk {{ o.total|floatformat:"0g" }}</td>
+                <td>{% if o.payment_method == 'cod' %}Cash on Delivery{% else %}Online · SSLCommerz{% if o.transaction_id %}<br><small class="st-muted">TrxID: {{ o.transaction_id }}</small>{% endif %}{% endif %}</td>
+                <td><span class="ds-pay ds-pay-{{ o.payment_state }}">{{ o.payment_state|capfirst }}</span></td>
+                <td>{{ o.created_at|date:"j M y" }}<br><small class="st-muted">{{ o.created_at|date:"g:i A" }}</small></td>
+                <td><a href="{% url 'order_invoice' o.id %}">View invoice</a></td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="7">No payments yet.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- ===================== MENU ===================== -->
     <section id="menu">
       <div class="st-row st-title">
@@ -293,7 +321,7 @@ document.querySelectorAll('[data-paged]').forEach((list) => {
   const nav = document.createElement('nav');
   nav.className = 'st-pages';
   nav.setAttribute('aria-label', 'Pages');
-  list.after(nav);
+  (list.closest('.ds-scroll') || list).after(nav);  // a table's page numbers go below the table
   const last = Math.ceil(items.length / LIST_PER_PAGE);
   function showPage(page) {
     items.forEach((item, i) => {

@@ -139,3 +139,16 @@ def validate(val_id):
         params={**_credentials(), "val_id": val_id, "format": "json"},
     )
     return result if result.get("status") in ("VALID", "VALIDATED") else None
+
+
+def find_payment(tran_id):
+    """Ask SSLCommerz about a payment by our transaction id (e.g. "DS12-a1b2c3d4").
+    Returns its record if it was paid, else None."""
+    result = _ask_sslcommerz(
+        "/validator/api/merchantTransIDvalidationAPI.php",
+        params={**_credentials(), "tran_id": tran_id, "format": "json"},
+    )
+    for record in result.get("element") or []:
+        if isinstance(record, dict) and record.get("status") in ("VALID", "VALIDATED"):
+            return record
+    return None

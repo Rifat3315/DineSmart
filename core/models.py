@@ -264,6 +264,34 @@ class Order(models.Model):
             and not self.is_paid
         )
 
+    @property
+    def receipt_no(self):
+        """Printed on the invoice: the order date and number, e.g. DS-261231-0002."""
+        return f"DS-{timezone.localtime(self.created_at):%y%m%d}-{self.pk:04d}"
+
+    @property
+    def payment_state(self):
+        """'paid', 'due' (still to be paid) or 'cancelled'. Cash on delivery
+        counts as paid once the order is delivered."""
+        if self.status == "cancelled":
+            return "cancelled"
+        if self.is_paid or (self.payment_method == "cod" and self.status == "delivered"):
+            return "paid"
+        return "due"
+
+
+def paid_orders():
+    """The same rule as Order.payment_state == 'paid', for database filters."""
+    return (models.Q(is_paid=True) | models.Q(payment_method="cod", status="delivered")) & ~models.Q(status="cancelled")
+
+
+class Payment(Order):
+    """The same orders, shown in the admin as payments with their invoices."""
+
+    class Meta:
+        proxy = True
+        ordering = ["-created_at"]
+
 
 class OrderItem(models.Model):
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")

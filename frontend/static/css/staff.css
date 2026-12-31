@@ -149,3 +149,7 @@ a{color:var(--link-fg);text-decoration:none;}
 .st-package .st-wide input{width:100%;}
 .st-package .st-check{flex-direction:row;align-items:center;gap:6px;padding-bottom:8px;}
 .st-subtitle{font-size:.9rem;font-weight:600;margin:18px 0 0;}
+
+/* Payments table: room between the columns */
+.ds-card table.st-payments th,.ds-card table.st-payments td{padding:12px 18px;vertical-align:middle;}
+.ds-card table.st-payments .ds-num{padding-right:32px;white-space:nowrap;}

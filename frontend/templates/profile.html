@@ -117,6 +117,9 @@
                 Payment: {{ order.get_payment_method_display }}{% if order.is_paid %}, paid{% endif %}
                 {% if order.delivery_address %}<br>Address: {{ order.delivery_address }}{% endif %}
               </div>
+              {% if not order.needs_payment %}
+              <a href="{% url 'order_invoice' order.id %}" class="btn btn-sm btn-outline-ink mt-2">View invoice</a>
+              {% endif %}
               {% if order.needs_payment and order.payment_status != 'pending' %}
                 <a href="{% url 'payment_simulate' order.id %}" class="btn btn-sm btn-brick mt-2">Pay Now</a>
               {% endif %}

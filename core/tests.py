@@ -6,6 +6,7 @@ so the real dinesmart_db is never touched. To test without XAMPP, set
 DINESMART_USE_SQLITE=1 first.
 """
 import json
+import unittest
 from datetime import datetime, time, timedelta
 from importlib import import_module
 from io import StringIO
@@ -2152,3 +2153,118 @@ class TodaysSpecialTests(TestCase):
         })
         self.rezala.refresh_from_db()
         self.assertTrue(self.rezala.is_todays_special)
+
+
+try:
+    import reportlab  # noqa: F401
+    HAS_REPORTLAB = True
+except ImportError:
+    HAS_REPORTLAB = False
+
+
+@plain_static
+class InvoiceAndPaymentsTests(TestCase):
+    def setUp(self):
+        food = Category.objects.create(name="Main", slug="main")
+        self.dish = MenuItem.objects.create(category=food, name="Morog Polao", price=280)
+        self.customer = User.objects.create_user("c@example.com", "c@example.com", "x", first_name="Sabbir")
+        self.order = Order.objects.create(customer=self.customer, payment_method="sslcommerz",
+                                          is_paid=True, payment_status="paid", status="confirmed",
+                                          transaction_id="DS2-abc")
+        OrderItem.objects.create(order=self.order, menu_item=self.dish, quantity=2, unit_price=280)
+        self.url = reverse("order_invoice", args=[self.order.id])
+
+    def test_payment_state(self):
+        cod = Order.objects.create(customer=self.customer, payment_method="cod")
+        self.assertEqual(self.order.payment_state, "paid")
+        self.assertEqual(cod.payment_state, "due")
+        cod.status = "delivered"
+        self.assertEqual(cod.payment_state, "paid")
+        cod.status = "cancelled"
+        self.assertEqual(cod.payment_state, "cancelled")
+        self.assertRegex(self.order.receipt_no, r"^DS-\d{6}-\d{4}$")
+
+    def test_only_the_customer_or_staff_can_open_it(self):
+        self.assertEqual(self.client.get(self.url).status_code, 302)          # not logged in
+        other = User.objects.create_user("o@example.com", "o@example.com", "x")
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+
+    def test_invoice_page_has_back_and_download(self):
+        self.client.force_login(self.customer)
+        page = self.client.get(self.url, HTTP_REFERER="http://testserver/profile/")
+        self.assertContains(page, self.order.receipt_no)
+        self.assertContains(page, reverse("order_invoice_pdf", args=[self.order.id]))
+        self.assertContains(page, 'href="http://testserver/profile/"')
+
+    @unittest.skipUnless(HAS_REPORTLAB, "reportlab is not installed")
+    def test_download_gives_the_pdf_file(self):
+        self.client.force_login(self.customer)
+        response = self.client.get(reverse("order_invoice_pdf", args=[self.order.id]))
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertTrue(response.content.startswith(b"%PDF"))
+        self.assertIn(f'attachment; filename="invoice-{self.order.receipt_no}.pdf"', response["Content-Disposition"])
+
+    def test_staff_can_open_any_invoice_and_see_payments(self):
+        staff = User.objects.create_user("s@example.com", "s@example.com", "x", is_staff=True)
+        self.client.force_login(staff)
+        page = self.client.get(self.url, HTTP_REFERER="http://testserver/staff/")
+        self.assertContains(page, 'href="/staff/#payments"')
+        dashboard = self.client.get(reverse("staff_dashboard"))
+        self.assertContains(dashboard, '<section id="payments">')
+        self.assertContains(dashboard, self.order.receipt_no)
+
+    def test_profile_shows_only_view_invoice(self):
+        self.client.force_login(self.customer)
+        page = self.client.get(reverse("profile"))
+        self.assertContains(page, self.url)
+        self.assertNotContains(page, "Download invoice")
+
+    def payments_url(self):
+        return reverse("admin:core_payment_changelist")
+
+    def test_staff_only_get_export_admin_gets_all_three(self):
+        viewer = User.objects.create_user("v@example.com", "v@example.com", "x", is_staff=True)
+        viewer.user_permissions.add(Permission.objects.get(codename="view_payment"))
+        self.client.force_login(viewer)
+        actions = [a[0] for a in self.client.get(self.payments_url()).context["action_form"].fields["action"].choices]
+        self.assertEqual(actions, ["", "export_csv"])
+        self.client.force_login(User.objects.create_superuser("boss2", "b2@example.com", "x"))
+        actions = [a[1] for a in self.client.get(self.payments_url()).context["action_form"].fields["action"].choices]
+        self.assertEqual(actions, ["---------", "Delete", "Check SSLCommerz", "Export CSV"])
+
+    def test_export_csv(self):
+        self.client.force_login(User.objects.create_superuser("boss2", "b2@example.com", "x"))
+        response = self.client.post(self.payments_url(), {"action": "export_csv", "_selected_action": [self.order.id]})
+        text = response.content.decode("utf-8-sig")
+        self.assertIn("Receipt No,Customer", text)
+        self.assertIn(f"{self.order.receipt_no},Sabbir", text)
+        self.assertIn("Online (SSLCommerz),Paid,DS2-abc", text)
+
+    @override_settings(SSLCOMMERZ_STORE_ID="test", SSLCOMMERZ_STORE_PASSWORD="test")
+    def test_check_sslcommerz_confirms_a_payment(self):
+        waiting = Order.objects.create(customer=self.customer, payment_method="sslcommerz",
+                                       payment_status="pending", transaction_id=f"DS{self.order.id + 1}-ab12")
+        OrderItem.objects.create(order=waiting, menu_item=self.dish, quantity=1, unit_price=280)
+        record = {"status": "VALID", "val_id": "v1", "tran_id": waiting.transaction_id,
+                  "amount": "320.00", "currency_type": "BDT", "risk_level": "0"}
+        self.client.force_login(User.objects.create_superuser("boss2", "b2@example.com", "x"))
+        with patch("core.payments.find_payment", return_value=record), \
+                patch("core.payments.validate", return_value=record):
+            self.client.post(self.payments_url(), {"action": "check_sslcommerz", "_selected_action": [waiting.id]})
+        waiting.refresh_from_db()
+        self.assertTrue(waiting.is_paid)
+
+    def test_admin_payments_list(self):
+        for n in range(22):
+            Order.objects.create(customer=self.customer, payment_method="cod")
+        admin_user = User.objects.create_superuser("boss", "boss@example.com", "x")
+        self.client.force_login(admin_user)
+        page = self.client.get(reverse("admin:core_payment_changelist"))
+        self.assertContains(page, "All <b>23</b>")
+        self.assertContains(page, "Paid <b>1</b>")
+        self.assertContains(page, "Due <b>22</b>")
+        self.assertEqual(len(page.context["cl"].result_list), settings.ADMIN_ITEMS_PER_PAGE)
+        paid = self.client.get(reverse("admin:core_payment_changelist") + "?payment=paid")
+        self.assertEqual(len(paid.context["cl"].result_list), 1)
+        self.assertContains(paid, self.order.receipt_no)

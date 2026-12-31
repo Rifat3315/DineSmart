@@ -1,0 +1,10 @@
+{% extends "admin/change_list.html" %}
+{% comment %}Payments: tabs All / Paid / Due / Cancelled above the list (see PaymentAdmin){% endcomment %}
+{% block search %}
+<nav class="ds-tabs" aria-label="Payment status">
+  {% for key, label, count in payment_tabs %}
+  <a href="?{% if key %}payment={{ key }}{% endif %}"{% if key == current_tab %} aria-current="page"{% endif %}>{{ label }} <b>{{ count }}</b></a>
+  {% endfor %}
+</nav>
+{{ block.super }}
+{% endblock %}

@@ -28,6 +28,8 @@ urlpatterns = [
 
     path('orders/', views.order_tracking, name='order_tracking'),
     path('orders/<int:order_id>/cancel/', views.cancel_order, name='cancel_order'),
+    path('orders/<int:order_id>/invoice/', views.order_invoice, name='order_invoice'),
+    path('orders/<int:order_id>/invoice/pdf/', views.order_invoice_pdf, name='order_invoice_pdf'),
 
     path('profile/', views.profile, name='profile'),
     path('reviews/', views.reviews, name='reviews'),

@@ -443,3 +443,15 @@ body.change-list #changelist .paginator input.default{
     max-width:calc(100vw - 48px);
   }
 }
+
+/* ---------- Payments list: tabs and status pills ---------- */
+.ds-tabs{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 16px;}
+.ds-tabs a{display:inline-flex;align-items:center;gap:8px;padding:8px 18px;border-radius:30px;background:var(--ds-track);color:var(--body-fg);font-weight:600;text-decoration:none;}
+.ds-tabs a b{padding:1px 9px;border-radius:12px;background:var(--ds-card);font-size:.8rem;}
+.ds-tabs a[aria-current]{background:#003049;color:#fff;}
+.ds-tabs a[aria-current] b{background:rgba(255,255,255,.2);color:#fff;}
+.ds-receipt{font-family:monospace;}
+.ds-pay{display:inline-block;padding:3px 12px;border-radius:14px;color:#fff;font-weight:700;font-size:.8rem;}
+.ds-pay-paid{background:#1E7E34;}
+.ds-pay-due{background:#D96C00;}
+.ds-pay-cancelled{background:#B32121;}

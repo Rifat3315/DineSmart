@@ -614,6 +614,48 @@ class NotEnoughStock(Exception):
         self.dishes = dishes
 
 
+def _invoice_order(request, order_id):
+    """The order, if this user may see its invoice: the customer who ordered it, or staff."""
+    order = get_object_or_404(
+        Order.objects.select_related('customer', 'customer__customer_profile')
+        .prefetch_related('items__menu_item'),
+        id=order_id,
+    )
+    if order.customer_id != request.user.id and not request.user.is_staff:
+        raise Http404
+    return order
+
+
+@login_required
+def order_invoice(request, order_id):
+    """The invoice page, with a Back button and a Download PDF button."""
+    order = _invoice_order(request, order_id)
+    # Back goes to the page the invoice was opened from (profile, staff or admin list)
+    back = request.META.get('HTTP_REFERER', '')
+    if '/invoice' in back or not url_has_allowed_host_and_scheme(back, allowed_hosts={request.get_host()}):
+        back = reverse('staff_dashboard') if request.user.is_staff else reverse('profile')
+    if back.split('?')[0].endswith(reverse('staff_dashboard')):
+        back = reverse('staff_dashboard') + '#payments'    # the browser drops the #part
+    return render(request, 'invoice.html', {'order': order, 'back_url': back})
+
+
+@login_required
+def order_invoice_pdf(request, order_id):
+    """The same invoice as a PDF file to save (made in invoices.py)."""
+    order = _invoice_order(request, order_id)
+    try:
+        from .invoices import build_invoice_pdf
+        pdf = build_invoice_pdf(order)
+    except ImportError:
+        logger.exception("Invoice: the reportlab library is not installed")
+        messages.error(request, "The PDF is not available right now. Please try again later.")
+        return redirect('order_invoice', order_id=order.id)
+
+    response = HttpResponse(pdf, content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="invoice-{order.receipt_no}.pdf"'
+    return response
+
+
 def _return_stock(order_id):
     """A cancelled order gives its dishes back to the stock."""
     with transaction.atomic():
@@ -1532,6 +1574,9 @@ def staff_dashboard(request):
         'confirmed_events': confirmed_events,
         'refunds_due': refunds_due,
         'packages': EventPackage.objects.all(),
+        # Staff can check payments and open invoices; changing one is for the admin
+        'payments': Order.objects.select_related('customer', 'customer__customer_profile')
+        .prefetch_related('items').order_by('-created_at'),
         'menu_items': menu_items,
         'menu_per_page': settings.MENU_ITEMS_PER_PAGE,
         'staff_per_page': settings.STAFF_ITEMS_PER_PAGE,
