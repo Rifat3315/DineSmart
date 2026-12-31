@@ -85,6 +85,11 @@ document.addEventListener('submit', async (e)=>{
       headers: {'X-Requested-With': 'XMLHttpRequest'},
       body: new FormData(form)
     });
+    // 401: not logged in. The dish is remembered and added after the login.
+    if(res.status === 401){
+      window.location = (await res.json()).login_url;
+      return;
+    }
     // 409: not added, e.g. no more left in stock
     if(!res.ok && res.status !== 409) throw new Error(res.status);
     const data = await res.json();

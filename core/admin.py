@@ -93,7 +93,8 @@ class CustomerProfileAdmin(admin.ModelAdmin):
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
 
-    list_display = ("name", "slug", "display_order")
+    list_display = ("name", "slug", "display_order", "is_drink")
+    list_editable = ("is_drink",)
 
     prepopulated_fields = {
         "slug": ("name",)
@@ -111,17 +112,19 @@ class MenuItemAdmin(admin.ModelAdmin):
         "stock",
         "is_available",
         "is_featured",
+        "is_todays_special",
     )
 
     list_per_page = settings.MENU_ITEMS_PER_PAGE
 
-    # Change the stock and tick the popular dishes right in the list, then press Save
-    list_editable = ("stock", "is_featured")
+    # Change the stock and tick the popular dishes or Today's Special right in the list, then press Save
+    list_editable = ("stock", "is_featured", "is_todays_special")
 
     list_filter = (
         "category",
         "is_available",
         "is_featured",
+        "is_todays_special",
         "spice_level",
     )
 

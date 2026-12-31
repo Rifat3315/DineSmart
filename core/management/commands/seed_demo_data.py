@@ -16,7 +16,7 @@ class Command(BaseCommand):
         cat_objs = {}
         for i, (name, slug) in enumerate(cats.items()):
             obj, _ = Category.objects.get_or_create(
-                slug=slug, defaults={"name": name, "display_order": i}
+                slug=slug, defaults={"name": name, "display_order": i, "is_drink": slug == "drinks"}
             )
             cat_objs[name] = obj
 

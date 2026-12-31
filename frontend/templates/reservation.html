@@ -45,7 +45,7 @@
 
             <select class="form-select" name="party_size" id="partySize">
               {% for size in party_sizes %}
-                <option value="{{ size }}">{{ size }}{% if forloop.last %}+{% endif %} people</option>
+                <option value="{{ size }}">{{ size }} people</option>
               {% endfor %}
             </select>
           </div>

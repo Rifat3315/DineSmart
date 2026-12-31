@@ -27,7 +27,7 @@
 
 <div class="st-shell">
 
-  <nav class="st-side" aria-label="Dashboard sections">
+  <nav class="st-side" id="sideNav" aria-label="Dashboard sections">
     <a href="#overview">Overview</a>
     <a href="#orders">New orders{% if pending_orders %}<b>{{ pending_orders|length }}</b>{% endif %}</a>
     <a href="#kitchen">Kitchen{% if active_orders %}<b>{{ active_orders|length }}</b>{% endif %}</a>
@@ -88,7 +88,7 @@
       {% if perms.core.view_order %}
       <div class="ds-grid">
         {% include "includes/sales_chart.html" %}
-        {% include "includes/best_sellers.html" %}
+        {% include "includes/best_sellers.html" with limit=":" %}
       </div>
       {% endif %}
     </section>
@@ -97,7 +97,7 @@
     <section id="orders">
       <h2 class="st-title">New orders</h2>
       {% if pending_orders %}
-      <div class="st-orders">
+      <div class="st-orders" data-paged>
         {% for order in pending_orders %}{% include "includes/staff_order.html" with section="orders" %}{% endfor %}
       </div>
       {% else %}<p class="ds-card ds-empty">No new orders right now.</p>{% endif %}
@@ -110,7 +110,7 @@
         {% for title, orders in kitchen %}
         <div class="st-column">
           <h3>{{ title }}<span>{{ orders|length }}</span></h3>
-          {% for order in orders %}{% include "includes/staff_order.html" with section="kitchen" %}{% empty %}<p class="ds-empty">Nothing here.</p>{% endfor %}
+          <div data-paged>{% for order in orders %}{% include "includes/staff_order.html" with section="kitchen" %}{% empty %}<p class="ds-empty">Nothing here.</p>{% endfor %}</div>
         </div>
         {% endfor %}
       </div>
@@ -122,6 +122,7 @@
       <div class="st-two">
         <div class="ds-card">
           <header><h2>Requests</h2></header>
+          <div data-paged>
           {% for r in pending_reservations %}
           <div class="st-booking">
             <div>
@@ -135,10 +136,12 @@
             </div>
           </div>
           {% empty %}<p class="ds-empty">No booking requests.</p>{% endfor %}
+          </div>
 
           {% if missed_reservations %}
           <details>
             <summary>{{ missed_reservations|length }} old request{{ missed_reservations|length|pluralize }}, date already passed</summary>
+            <div data-paged>
             {% for r in missed_reservations %}
             <div class="st-booking">
               <div>
@@ -151,12 +154,14 @@
               </div>
             </div>
             {% endfor %}
+            </div>
           </details>
           {% endif %}
         </div>
 
         <div class="ds-card">
           <header><h2>Confirmed, coming up</h2></header>
+          <div data-paged>
           {% for r in upcoming_reservations %}
           <div class="st-booking">
             <div>
@@ -166,6 +171,7 @@
             </div>
           </div>
           {% empty %}<p class="ds-empty">No upcoming confirmed bookings.</p>{% endfor %}
+          </div>
         </div>
       </div>
     </section>
@@ -176,16 +182,17 @@
       <div class="st-two">
         <div class="ds-card">
           <header><h2>Requests</h2></header>
-          {% for e in event_requests %}{% include "includes/staff_event.html" %}{% empty %}<p class="ds-empty">No event requests.</p>{% endfor %}
+          <div data-paged>{% for e in event_requests %}{% include "includes/staff_event.html" %}{% empty %}<p class="ds-empty">No event requests.</p>{% endfor %}</div>
         </div>
         <div class="ds-card">
           <header><h2>Confirmed, coming up</h2></header>
-          {% for e in confirmed_events %}{% include "includes/staff_event.html" %}{% empty %}<p class="ds-empty">No confirmed events.</p>{% endfor %}
+          <div data-paged>{% for e in confirmed_events %}{% include "includes/staff_event.html" %}{% empty %}<p class="ds-empty">No confirmed events.</p>{% endfor %}</div>
         </div>
       </div>
       {% if refunds_due %}
       <div class="ds-card mt-3">
         <header><h2>Refunds to send</h2></header>
+        <div data-paged>
         {% for e in refunds_due %}
         <article class="st-event">
           <div class="st-row">
@@ -197,6 +204,7 @@
           <div>{{ e.customer.first_name|default:e.customer.username }}{% if e.phone %}, {{ e.phone }}{% endif %} · advance Tk {{ e.advance_amount }} ({{ e.advance_transaction_id }})</div>
         </article>
         {% endfor %}
+        </div>
       </div>
       {% endif %}
     </section>
@@ -261,6 +269,53 @@
 </div>
 
 <script>
+// One section at a time: the link in the side menu (or a card on the
+// overview) opens its section; after a button the page comes back to it.
+const sections = [...document.querySelectorAll('#content > section')];
+function showSection() {
+  const wanted = location.hash.slice(1);
+  const open = sections.some((s) => s.id === wanted) ? wanted : 'overview';
+  sections.forEach((s) => { s.hidden = s.id !== open; });
+  document.querySelectorAll('#sideNav a').forEach((a) => {
+    if (a.getAttribute('href') === '#' + open) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', showSection);
+showSection();
+
+// Every list: STAFF_ITEMS_PER_PAGE (settings.py) cards, then page numbers
+const LIST_PER_PAGE = {{ staff_per_page }};
+document.querySelectorAll('[data-paged]').forEach((list) => {
+  const items = [...list.children];
+  if (items.length <= LIST_PER_PAGE) return;
+  const nav = document.createElement('nav');
+  nav.className = 'st-pages';
+  nav.setAttribute('aria-label', 'Pages');
+  list.after(nav);
+  const last = Math.ceil(items.length / LIST_PER_PAGE);
+  function showPage(page) {
+    items.forEach((item, i) => {
+      item.hidden = i < (page - 1) * LIST_PER_PAGE || i >= page * LIST_PER_PAGE;
+    });
+    nav.querySelectorAll('button').forEach((b) => {
+      if (Number(b.textContent) === page) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+  }
+  for (let n = 1; n <= last; n++) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'st-btn';
+    button.textContent = n;
+    button.setAttribute('aria-label', `Page ${n}`);
+    button.addEventListener('click', () => showPage(n));
+    nav.append(button);
+  }
+  showPage(1);
+});
+
 // Hide messages after 6 seconds
 setTimeout(() => document.querySelector('.st-messages')?.remove(), 6000);
 

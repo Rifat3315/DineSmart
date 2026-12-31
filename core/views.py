@@ -18,7 +18,7 @@ from django.core.paginator import Paginator
 from django.core.mail import send_mail
 from django.conf import settings
 from django.utils import timezone
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.urls import reverse
 from datetime import timedelta
 from django.shortcuts import render, redirect, get_object_or_404
@@ -64,11 +64,18 @@ def popular_dishes():
 
 def home(request):
     featured = popular_dishes()
+    # The admin's pick; if none is picked (or it is sold out), the most popular dish
+    special = (
+        MenuItem.objects.filter(is_todays_special=True, is_available=True).first()
+        or next(iter(featured), None)
+    )
     recent_reviews = (
         Review.objects.select_related('customer', 'menu_item')
         .order_by('-created_at')[:settings.REVIEWS_ON_HOME]
     )
-    return render(request, 'home.html', {'featured': featured, 'recent_reviews': recent_reviews})
+    return render(request, 'home.html', {
+        'featured': featured, 'special': special, 'recent_reviews': recent_reviews,
+    })
 
 
 def reviews(request):
@@ -327,35 +334,66 @@ def add_to_cart(request, item_id):
     if request.method != 'POST':
         return redirect(next_url)
 
-    cart = request.session.get('cart', {})
-    key = str(item_id)
-    item = MenuItem.objects.filter(id=item_id).first()
     # The home page and the menu add dishes with fetch() (see main.js), without a reload
     quiet = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
 
-    # Not more than is in stock (or CART_MAX_PER_ITEM for unlimited dishes).
-    # The cart doesn't hold the food for anyone: checkout() checks again.
-    problem = None
-    if not item or not item.is_available:
-        problem = "Sorry, this dish is sold out."
-    elif cart.get(key, 0) >= item.cart_limit:
-        if item.stock is not None:
-            problem = f"Sorry, only {item.stock} {item.name} left."
-        else:
-            problem = f"You can order up to {item.cart_limit} {item.name} at a time."
+    # Only logged-in customers have a cart. Remember the dish: it is added
+    # right after the login (see _add_pending_dish), then back to this page.
+    if not request.user.is_authenticated:
+        request.session['pending_dish'] = item_id
+        login_url = f"{reverse('login')}?{urlencode({'next': next_url})}"
+        messages.info(request, "Please login to add dishes to your cart.")
+        if quiet:
+            return JsonResponse({'login_url': login_url}, status=401)
+        return redirect(login_url)
+
+    item = MenuItem.objects.filter(id=item_id).first()
+    problem = _add_one_to_cart(request, item)
+    cart_count = sum(request.session.get('cart', {}).values())
     if problem:
         if quiet:
-            return JsonResponse({'error': problem, 'cart_count': sum(cart.values())}, status=409)
+            return JsonResponse({'error': problem, 'cart_count': cart_count}, status=409)
         messages.error(request, problem)
         return redirect(next_url)
+
+    if quiet:
+        return JsonResponse({'cart_count': cart_count})
+    messages.success(request, "Added to cart.")
+    return redirect(next_url)
+
+
+def _add_one_to_cart(request, item):
+    """Put one more of this dish in the session cart. Returns the problem
+    as text if it can't be added, else None."""
+    cart = request.session.get('cart', {})
+    key = str(item.id) if item else ''
+
+    # Not more than is in stock (or CART_MAX_PER_ITEM for unlimited dishes).
+    # The cart doesn't hold the food for anyone: checkout() checks again.
+    if not item or not item.is_available:
+        return "Sorry, this dish is sold out."
+    if cart.get(key, 0) >= item.cart_limit:
+        if item.stock is not None:
+            return f"Sorry, only {item.stock} {item.name} left."
+        return f"You can order up to {item.cart_limit} {item.name} at a time."
 
     cart[key] = cart.get(key, 0) + 1
     request.session['cart'] = cart
     request.session.modified = True
-    if quiet:
-        return JsonResponse({'cart_count': sum(cart.values())})
-    messages.success(request, "Added to cart.")
-    return redirect(next_url)
+    return None
+
+
+def _add_pending_dish(request):
+    """After a login: add the dish the customer pressed "+ Cart" on before."""
+    item_id = request.session.pop('pending_dish', None)
+    if item_id is None:
+        return
+    item = MenuItem.objects.filter(id=item_id).first()
+    problem = _add_one_to_cart(request, item)
+    if problem:
+        messages.error(request, problem)
+    else:
+        messages.success(request, f"{item.name} added to your cart.")
 
 
 def decrease_cart_item(request, item_id):
@@ -798,7 +836,7 @@ def book_reservation(request):
 
     if not request.user.is_authenticated:
         messages.info(request, "Please login first to book a table.")
-        return redirect('login')
+        return redirect(f"{reverse('login')}?{urlencode({'next': reverse('reservation')})}")
 
     table_id = request.POST.get('table_id')
     date = request.POST.get('date')
@@ -1007,50 +1045,56 @@ def cancel_reservation(request, reservation_id):
 # Special events: request -> staff call -> admin sets the price -> customer pays the advance
 # ---------------------------------------------------------------
 def plan_event(request):
-    """Anyone can read the page; sending a request needs a login."""
-    form = None
+    """Anyone can fill in the form; sending it needs a login. A guest's
+    details wait in the session and are sent right after the login."""
+    data = request.POST if request.method == 'POST' else None
+    my_profile = None
     if request.user.is_authenticated:
         my_profile = CustomerProfile.objects.filter(user=request.user).first()
-        form = EventRequestForm(
-            request.POST or None,
-            initial={'phone': my_profile.phone if my_profile else ''},
+        if data is None:
+            data = request.session.pop('pending_event', None)
+    form = EventRequestForm(data, initial={'phone': my_profile.phone if my_profile else ''})
+
+    if data is not None and form.is_valid():
+        if not request.user.is_authenticated:
+            request.session['pending_event'] = {
+                key: value for key, value in request.POST.items() if key != 'csrfmiddlewaretoken'
+            }
+            messages.info(request, "Please login or register to send your request. We have kept your details.")
+            return redirect(f"{reverse('login')}?{urlencode({'next': reverse('plan_event')})}")
+
+        open_events = request.user.event_requests.filter(
+            status__in=EventRequest.OPEN_STATUSES, date__gte=timezone.localdate()
         )
-
-        if request.method == 'POST' and form.is_valid():
-            open_events = request.user.event_requests.filter(
-                status__in=EventRequest.OPEN_STATUSES, date__gte=timezone.localdate()
+        if open_events.count() >= settings.EVENT_MAX_OPEN_REQUESTS:
+            messages.error(
+                request,
+                f"You already have {settings.EVENT_MAX_OPEN_REQUESTS} requests waiting. "
+                f"We will call you about them soon."
             )
-            if open_events.count() >= settings.EVENT_MAX_OPEN_REQUESTS:
-                messages.error(
-                    request,
-                    f"You already have {settings.EVENT_MAX_OPEN_REQUESTS} requests waiting. "
-                    f"We will call you about them soon."
-                )
-                return redirect(reverse('profile') + '#events')
-
-            with transaction.atomic():
-                if my_profile is None:
-                    CustomerProfile.objects.create(
-                        user=request.user, phone=form.cleaned_data['phone']
-                    )
-                event = form.save(commit=False)
-                event.customer = request.user
-                event.save()
-
-            text = (
-                "Your event request has been sent! "
-                "Our admin will contact you as soon as possible to plan the menu and price."
-            )
-            if email_event_status(event):
-                text += " We have also sent you an email."
-            messages.success(request, text)
             return redirect(reverse('profile') + '#events')
-    elif request.method == 'POST':
-        return redirect(f"{reverse('login')}?next={reverse('plan_event')}")
+
+        with transaction.atomic():
+            if my_profile is None:
+                CustomerProfile.objects.create(
+                    user=request.user, phone=form.cleaned_data['phone']
+                )
+            event = form.save(commit=False)
+            event.customer = request.user
+            event.save()
+
+        text = (
+            "Your event request has been sent! "
+            "Our admin will contact you as soon as possible to plan the menu and price."
+        )
+        if email_event_status(event):
+            text += " We have also sent you an email."
+        messages.success(request, text)
+        return redirect(reverse('profile') + '#events')
 
     package_data = {
         str(p.id): {'name': p.name, 'price': p.price_per_person, 'includes': p.includes}
-        for p in (form.packages if form else [])
+        for p in form.packages
     }
     return render(request, 'events.html', {
         'form': form, 'rules': EventRequestForm, 'package_data': package_data,
@@ -1268,6 +1312,7 @@ def login_view(request):
             # Not ticked: log out when the browser is closed.
             request.session.set_expiry(None if request.POST.get('remember') else 0)
             messages.success(request, f"Welcome back, {user.first_name or user.username}!")
+            _add_pending_dish(request)
             # Go back to the page that asked for the login (only on this site)
             next_url = request.POST.get('next', '')
             if url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
@@ -1310,6 +1355,10 @@ def register_view(request):
                     CustomerProfile.objects.create(user=user, phone=phone)
                 auth_login(request, user)
                 messages.success(request, f"Welcome to DineSmart, {full_name}!")
+                _add_pending_dish(request)
+                next_url = request.POST.get('next', '')
+                if url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+                    return redirect(next_url)
                 return redirect('home')
 
     return render(request, 'register.html')
@@ -1449,7 +1498,7 @@ def staff_dashboard(request):
     upcoming_reservations = (
         Reservation.objects.filter(status='confirmed', date__gte=today)
         .select_related('customer', 'table')
-        .order_by('date', 'slot_start')[:10]
+        .order_by('date', 'slot_start')
     )
     events = list(
         EventRequest.objects.filter(date__gte=today)
@@ -1485,6 +1534,7 @@ def staff_dashboard(request):
         'packages': EventPackage.objects.all(),
         'menu_items': menu_items,
         'menu_per_page': settings.MENU_ITEMS_PER_PAGE,
+        'staff_per_page': settings.STAFF_ITEMS_PER_PAGE,
     })
 
 
@@ -1611,6 +1661,7 @@ def admin_menu_form(request, item_id=None):
         spice_level = request.POST.get('spice_level', '')
         is_available = bool(request.POST.get('is_available'))
         is_featured = bool(request.POST.get('is_featured'))
+        is_todays_special = bool(request.POST.get('is_todays_special'))
         image_url = request.POST.get('image_url', '').strip()
         uploaded_image = request.FILES.get('image')
         stock = request.POST.get('stock', '').strip()
@@ -1631,6 +1682,7 @@ def admin_menu_form(request, item_id=None):
             item.is_available = is_available
             item.stock = int(stock) if stock else None
             item.is_featured = is_featured
+            item.is_todays_special = is_todays_special
             item.image_url = image_url
             if uploaded_image:
                 item.image = uploaded_image

@@ -21,6 +21,7 @@
   <div class="auth-card">
     <form method="post" action="{% url 'register' %}">
       {% csrf_token %}
+      <input type="hidden" name="next" value="{% firstof request.POST.next request.GET.next %}">
       <div class="row g-3 mb-3">
         <div class="col-md-6">
           <label class="form-label" for="regName">Full Name</label>

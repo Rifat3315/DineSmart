@@ -20,7 +20,7 @@
           <select name="category" class="form-select" required>
             <option value="">Select...</option>
             {% for cat in categories %}
-              <option value="{{ cat.id }}" {% if item.category_id == cat.id %}selected{% endif %}>{{ cat.name }}</option>
+              <option value="{{ cat.id }}"{% if cat.is_drink %} data-drink{% endif %} {% if item.category_id == cat.id %}selected{% endif %}>{{ cat.name }}</option>
             {% endfor %}
           </select>
         </div>
@@ -33,7 +33,7 @@
       <div class="mb-3">
         <label class="form-label">Stock (portions left)</label>
         <input type="number" name="stock" class="form-control" min="0" max="100000" value="{% if item %}{{ item.stock|default_if_none:'' }}{% else %}{{ default_stock }}{% endif %}" placeholder="Unlimited">
-        <div class="form-text">Leave empty for unlimited. 0 means sold out.</div>
+        <div class="form-text">Leave empty for unlimited. 0 means sold out. Drinks start empty.</div>
       </div>
 
       <div class="mb-3">
@@ -70,6 +70,11 @@
         <label class="form-check-label" for="isFeatured">Show first in Popular Dishes on the home page</label>
       </div>
 
+      <div class="mb-2 form-check">
+        <input type="checkbox" name="is_todays_special" class="form-check-input" id="isSpecial" {% if item.is_todays_special %}checked{% endif %}>
+        <label class="form-check-label" for="isSpecial">Today&rsquo;s Special (shown big on the home page; replaces the current one)</label>
+      </div>
+
       <div class="mb-4 form-check">
         <input type="checkbox" name="is_available" class="form-check-input" id="isAvail" {% if item %}{% if item.is_available %}checked{% endif %}{% else %}checked{% endif %}>
         <label class="form-check-label" for="isAvail">Available on the menu</label>
@@ -82,4 +87,14 @@
     </form>
   </div>
 </section>
+{% if not item %}
+<script>
+  // New dish: a drink starts without a stock number, food with the usual one
+  document.querySelector('select[name="category"]').addEventListener('change', e=>{
+    const stock = document.querySelector('input[name="stock"]');
+    const drink = e.target.selectedOptions[0].hasAttribute('data-drink');
+    if(stock.value === '' || stock.value === '{{ default_stock }}') stock.value = drink ? '' : '{{ default_stock }}';
+  });
+</script>
+{% endif %}
 {% endblock %}

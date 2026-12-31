@@ -592,6 +592,30 @@ class StaffDashboardTests(TestCase):
         context = self.client.get(self.url).context
         self.assertEqual(list(context["upcoming_reservations"]), [booking])
 
+    def test_every_list_is_shown_in_pages_of_twenty(self):
+        for days in range(1, 26):
+            self.book(days, status="confirmed")
+        self.client.force_login(self.staff)
+        response = self.client.get(self.url)
+        self.assertEqual(len(response.context["upcoming_reservations"]), 25)
+        self.assertEqual(response.context["staff_per_page"], settings.STAFF_ITEMS_PER_PAGE)
+        self.assertContains(response, "data-paged")
+        for section in ("overview", "orders", "kitchen", "bookings", "events", "packages", "menu"):
+            self.assertContains(response, f'<section id="{section}">')
+
+    def test_best_sellers_all_on_staff_page_top_five_in_admin(self):
+        food = Category.objects.create(name="Main", slug="main")
+        order = Order.objects.create(customer=self.customer)
+        for n in range(7):
+            dish = MenuItem.objects.create(category=food, name=f"Dish {n}", price=100)
+            OrderItem.objects.create(order=order, menu_item=dish, quantity=n + 1, unit_price=100)
+        admin = User.objects.create_superuser("boss", "boss@example.com", "x")
+        self.client.force_login(admin)
+        staff_page = self.client.get(self.url).content.decode()
+        admin_page = self.client.get(reverse("admin:index")).content.decode()
+        self.assertEqual(sum(f"Dish {n}<" in staff_page for n in range(7)), 7)
+        self.assertEqual(sum(f"Dish {n}<" in admin_page for n in range(7)), 5)
+
 
 @plain_static
 class HomeAndReviewTests(TestCase):
@@ -615,6 +639,7 @@ class HomeAndReviewTests(TestCase):
         self.assertContains(response, "View All Reviews")
 
     def test_add_to_cart_from_home(self):
+        self.client.force_login(self.user)
         self.assertContains(self.client.get(reverse("home")), "data-add-to-cart", count=8)
         url = reverse("add_to_cart", args=[self.dishes[0].id])
         for count in (1, 2):    # with JavaScript: no reload
@@ -625,6 +650,7 @@ class HomeAndReviewTests(TestCase):
         self.assertEqual(self.client.session["cart"], {str(self.dishes[0].id): 3})
 
     def test_add_to_cart_never_redirects_to_another_site(self):
+        self.client.force_login(self.user)
         url = reverse("add_to_cart", args=[self.dishes[0].id])
         response = self.client.post(url, {"next": "https://evil.example/"})
         self.assertRedirects(response, reverse("cart"))
@@ -910,10 +936,24 @@ class EventTests(TestCase):
     def test_home_button_opens_the_event_page(self):
         self.assertContains(self.client.get(reverse("home")), f'href="{self.url}" class="btn btn-sm btn-brick">Plan Event')
 
-    def test_visitor_is_asked_to_log_in(self):
-        self.assertContains(self.client.get(self.url), "Log in to send a request")
-        self.assertRedirects(self.client.post(self.url, self.data), f"{reverse('login')}?next={self.url}")
+    def test_visitor_fills_the_form_then_logs_in_and_it_is_sent(self):
+        page = self.client.get(self.url)
+        self.assertContains(page, "Send Request")
+        self.assertContains(page, "Standard (Most popular)")
+        login_page = reverse("login") + "?next=%2Fevents%2F"
+        self.assertRedirects(self.client.post(self.url, self.data), login_page)
         self.assertFalse(EventRequest.objects.exists())
+
+        self.client.force_login(self.customer)
+        self.assertRedirects(self.client.get(self.url), reverse("profile") + "#events")
+        self.assertEqual(EventRequest.objects.get().customer, self.customer)
+        self.assertNotIn("pending_event", self.client.session)
+
+    def test_visitor_sees_mistakes_before_the_login(self):
+        page = self.client.post(self.url, {**self.data, "guests": "9"})
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Events are for 10 or more guests")
+        self.assertNotIn("pending_event", self.client.session)
 
     def test_send_request(self):
         self.assertRedirects(self.send(), reverse("profile") + "#events")
@@ -946,7 +986,7 @@ class EventTests(TestCase):
 
     def test_first_allowed_day_works(self):
         day = timezone.localdate() + timedelta(days=EventRequestForm.NOTICE_DAYS)
-        self.send(date=day.isoformat(), guests="8")
+        self.send(date=day.isoformat(), guests="10")
         self.assertEqual(EventRequest.objects.count(), 1)
 
     def test_form_fields(self):
@@ -1133,7 +1173,7 @@ class EventTests(TestCase):
         data = {**self.data, "customer": self.customer.id, "status": "new", "date": tomorrow, "guests": "5"}
         response = self.client.post(reverse("admin:core_eventrequest_add"), data)
         self.assertContains(response, "or later")
-        self.assertContains(response, "Events are for 8 to 300 guests")
+        self.assertContains(response, "Events are for 10 to 300 guests")
         self.assertFalse(EventRequest.objects.exists())
         # An old event in the past can still be changed
         old = self.make(date=timezone.localdate() - timedelta(days=5))
@@ -1742,6 +1782,7 @@ class StockTests(TestCase):
         self.customer = User.objects.create_user("c@example.com", "c@example.com", "x")
         CustomerProfile.objects.create(user=self.customer, phone="01712345678")
         self.staff = User.objects.create_user("staff", password="x", is_staff=True)
+        self.client.force_login(self.customer)
 
     def add(self, dish, quiet=False):
         headers = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"} if quiet else {}
@@ -1968,3 +2009,146 @@ class HomeRatingAndEmailTests(TestCase):
                 self.assertIn("console", importlib.reload(project_settings).EMAIL_BACKEND)
         finally:
             importlib.reload(project_settings)
+
+
+@plain_static
+class CartNeedsLoginTests(TestCase):
+    def setUp(self):
+        food = Category.objects.create(name="Main", slug="main")
+        self.kacchi = MenuItem.objects.create(category=food, name="Kacchi Biryani", price=350)
+        self.user = User.objects.create_user("k@example.com", "k@example.com", "Secret-pass-123")
+        self.add_url = reverse("add_to_cart", args=[self.kacchi.id])
+
+    def login(self, next_url):
+        return self.client.post(reverse("login"), {
+            "email": "k@example.com", "password": "Secret-pass-123", "next": next_url,
+        })
+
+    def test_guest_is_sent_to_login_and_the_dish_is_added_after_it(self):
+        response = self.client.post(self.add_url, {"next": "/menu/?page=2"})
+        login_page = reverse("login") + "?next=%2Fmenu%2F%3Fpage%3D2"
+        self.assertRedirects(response, login_page)
+        self.assertEqual(self.client.session.get("cart", {}), {})
+
+        self.assertContains(self.client.get(login_page), 'value="/menu/?page=2"')
+        self.assertRedirects(self.login("/menu/?page=2"), "/menu/?page=2")
+        self.assertEqual(self.client.session["cart"], {str(self.kacchi.id): 1})
+        self.assertNotIn("pending_dish", self.client.session)
+
+    def test_guest_with_javascript_gets_the_login_link(self):
+        response = self.client.post(self.add_url, {"next": "/"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["login_url"], reverse("login") + "?next=%2F")
+
+    def test_dish_sold_out_before_the_login_is_not_added(self):
+        self.client.post(self.add_url)
+        MenuItem.objects.filter(id=self.kacchi.id).update(is_available=False)
+        self.login("/")
+        self.assertEqual(self.client.session.get("cart", {}), {})
+
+    def test_new_customer_gets_the_dish_after_registering(self):
+        self.client.post(self.add_url, {"next": "/menu/"})
+        response = self.client.post(reverse("register"), {
+            "full_name": "Kanta", "email": "new@example.com", "phone": "01712345678",
+            "password": "Secret-pass-123", "password2": "Secret-pass-123", "next": "/menu/",
+        })
+        self.assertRedirects(response, "/menu/")
+        self.assertEqual(self.client.session["cart"], {str(self.kacchi.id): 1})
+
+    def test_table_booking_login_comes_back_to_the_booking_page(self):
+        response = self.client.post(reverse("book_reservation"), {"table_id": 1})
+        self.assertRedirects(response, reverse("login") + "?next=%2Freservation%2F")
+
+
+@plain_static
+class DrinkStockTests(TestCase):
+    def setUp(self):
+        self.food = Category.objects.create(name="Biryani", slug="biryani")
+        self.drinks = Category.objects.create(name="Coffee", slug="coffee", is_drink=True)
+
+    def test_new_drink_has_no_stock_count_but_food_does(self):
+        coffee = MenuItem.objects.create(category=self.drinks, name="Cold Coffee", price=120)
+        self.assertIsNone(coffee.stock)
+        self.assertNotContains(self.client.get(reverse("menu")), "Only 50 left")
+
+        kacchi = MenuItem.objects.create(category=self.food, name="Kacchi", price=350)
+        self.assertEqual(kacchi.stock, settings.DEFAULT_STOCK)
+        self.assertContains(self.client.get(reverse("menu")), "Only 50 left", count=1)
+
+    def test_admin_can_still_count_a_drink(self):
+        coffee = MenuItem.objects.create(category=self.drinks, name="Cold Coffee", price=120, stock=20)
+        self.assertEqual(coffee.stock, 20)
+        coffee.stock = 50       # an edit keeps any number, 50 too
+        coffee.save()
+        coffee.refresh_from_db()
+        self.assertEqual(coffee.stock, 50)
+
+    def test_ticking_drinks_stops_counting_its_dishes(self):
+        juice = Category.objects.create(name="Fresh", slug="fresh")
+        plain = MenuItem.objects.create(category=juice, name="Orange", price=80)
+        counted = MenuItem.objects.create(category=juice, name="Mango", price=90, stock=12)
+        juice.is_drink = True
+        juice.save()
+        plain.refresh_from_db()
+        counted.refresh_from_db()
+        self.assertIsNone(plain.stock)
+        self.assertEqual(counted.stock, 12)
+
+    def test_drink_names_are_found(self):
+        import importlib
+        migration = importlib.import_module("core.migrations.0023_category_is_drink")
+        for name in ("Drinks", "Coffee", "Hot Tea", "fresh-juice", "Mojo", "Mocktails"):
+            self.assertTrue(migration.looks_like_drinks(name), name)
+        for name in ("Biryani", "Steak", "Kebab", "Dessert"):
+            self.assertFalse(migration.looks_like_drinks(name), name)
+
+
+@plain_static
+class PartySizeTests(TestCase):
+    def test_biggest_party_size_is_plain_8(self):
+        page = self.client.get(reverse("reservation"))
+        self.assertContains(page, ">8 people</option>")
+        self.assertNotContains(page, "8+")
+
+
+@plain_static
+class TodaysSpecialTests(TestCase):
+    def setUp(self):
+        food = Category.objects.create(name="Main", slug="main")
+        self.kacchi = MenuItem.objects.create(category=food, name="Kacchi Biryani", price=350)
+        self.rezala = MenuItem.objects.create(category=food, name="Beef Rezala", price=300)
+
+    def special_on_home(self):
+        return self.client.get(reverse("home")).context["special"]
+
+    def test_admin_pick_is_shown(self):
+        self.rezala.is_todays_special = True
+        self.rezala.save()
+        page = self.client.get(reverse("home"))
+        self.assertEqual(page.context["special"], self.rezala)
+        self.assertContains(page, "Beef Rezala")
+
+    def test_only_one_special_at_a_time(self):
+        self.kacchi.is_todays_special = True
+        self.kacchi.save()
+        self.rezala.is_todays_special = True
+        self.rezala.save()
+        self.kacchi.refresh_from_db()
+        self.assertFalse(self.kacchi.is_todays_special)
+        self.assertEqual(list(MenuItem.objects.filter(is_todays_special=True)), [self.rezala])
+
+    def test_sold_out_or_no_pick_shows_a_popular_dish(self):
+        self.rezala.is_todays_special = True
+        self.rezala.stock = 0
+        self.rezala.save()
+        self.assertEqual(self.special_on_home(), self.kacchi)
+
+    def test_staff_form_sets_the_special(self):
+        admin = User.objects.create_superuser("boss", "boss@example.com", "x")
+        self.client.force_login(admin)
+        self.client.post(reverse("admin_menu_edit", args=[self.rezala.id]), {
+            "name": "Beef Rezala", "category": self.rezala.category_id, "price": "300",
+            "is_available": "on", "is_todays_special": "on",
+        })
+        self.rezala.refresh_from_db()
+        self.assertTrue(self.rezala.is_todays_special)

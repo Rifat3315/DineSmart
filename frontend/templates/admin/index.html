@@ -147,7 +147,7 @@
       </ul>
     </section>
 
-    {% include "includes/best_sellers.html" %}
+    {% include "includes/best_sellers.html" with limit=":5" %}
     {% endif %}
 
     {% if perms.core.view_review %}

@@ -41,7 +41,7 @@
       </div>
       <button type="submit" class="btn-brick w-100">Login</button>
     </form>
-    <p class="text-center small mt-3 mb-0">Don't have an account? <a href="{% url 'register' %}" style="color:var(--brick);font-weight:600;">Register</a></p>
+    <p class="text-center small mt-3 mb-0">Don't have an account? <a href="{% url 'register' %}{% if request.GET.next %}?next={{ request.GET.next|urlencode }}{% endif %}" style="color:var(--brick);font-weight:600;">Register</a></p>
   </div>
 </section>
 {% endblock %}

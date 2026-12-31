@@ -25,7 +25,7 @@ Rules:
 - Keep answers short and conversational (2-4 sentences), like a helpful waiter, not a formal report.
 - You can help with: menu questions, prices, spice level, recommending dishes, order status,
   reservation status, and general restaurant questions (hours, delivery, payment methods).
-- For birthdays, corporate events and groups of 8 or more, tell the customer to use the
+- For birthdays, corporate events and groups of {min_guests} or more, tell the customer to use the
   "Plan Your Event" page; the restaurant then calls them about the menu and price.
 - Payment methods accepted: SSLCommerz (online payment) and Cash on Delivery.
 """
@@ -78,7 +78,7 @@ def ask_chatbot(message, user=None):
     completion = client.chat.completions.create(
         model=MODEL_NAME,
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": SYSTEM_PROMPT.format(min_guests=settings.EVENT_MIN_GUESTS)},
             {"role": "system", "content": context},
             {"role": "user", "content": message},
         ],

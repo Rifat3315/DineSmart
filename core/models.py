@@ -46,6 +46,12 @@ class Category(models.Model):
     name = models.CharField(max_length=60, unique=True)
     slug = models.SlugField(max_length=60, unique=True)
     display_order = models.PositiveIntegerField(default=0)
+    # Drinks are usually not counted: no "Only 50 left" on coffee
+    is_drink = models.BooleanField(
+        "drinks",
+        default=False,
+        help_text="Ticked: new dishes here start with unlimited stock. The admin can still type a number.",
+    )
 
     class Meta:
         verbose_name_plural = "Categories"
@@ -53,6 +59,16 @@ class Category(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        became_drinks = (
+            self.is_drink and self.pk
+            and not Category.objects.filter(pk=self.pk, is_drink=True).exists()
+        )
+        super().save(*args, **kwargs)
+        if became_drinks:
+            # Its dishes still on the starting number stop being counted
+            self.items.filter(stock=settings.DEFAULT_STOCK).update(stock=None)
 
 
 class MenuItem(models.Model):
@@ -75,6 +91,11 @@ class MenuItem(models.Model):
         default=False,
         help_text="Show this dish first in Popular Dishes on the home page."
     )
+    is_todays_special = models.BooleanField(
+        "today's special",
+        default=False,
+        help_text="Shown big on the home page. Only one dish at a time: ticking it unticks the others.",
+    )
     # How many portions are left. Empty = unlimited (e.g. drinks).
     stock = models.PositiveIntegerField(
         null=True, blank=True, default=settings.DEFAULT_STOCK,
@@ -89,12 +110,18 @@ class MenuItem(models.Model):
         return self.name
 
     def save(self, *args, **kwargs):
+        # A new drink keeps no count unless a different number was typed
+        if self._state.adding and self.stock == settings.DEFAULT_STOCK and self.category.is_drink:
+            self.stock = None
         # Nothing left means sold out, wherever the stock was changed
         if self.stock == 0:
             self.is_available = False
             if kwargs.get("update_fields") is not None:
                 kwargs["update_fields"] = {*kwargs["update_fields"], "is_available"}
         super().save(*args, **kwargs)
+        # Only one Today's Special: the newest pick replaces the old one
+        if self.is_todays_special:
+            MenuItem.objects.filter(is_todays_special=True).exclude(pk=self.pk).update(is_todays_special=False)
 
     @property
     def cart_limit(self):

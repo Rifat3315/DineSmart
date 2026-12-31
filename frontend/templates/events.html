@@ -13,7 +13,6 @@
   <div class="row g-4 align-items-start">
     <div class="col-lg-7">
       <div class="auth-card">
-        {% if form %}
         <form method="post" action="{% url 'plan_event' %}">
           {% csrf_token %}
           {% for error in form.non_field_errors %}<div class="alert alert-danger py-2">{{ error }}</div>{% endfor %}
@@ -32,13 +31,10 @@
           </div>
           <button type="submit" class="btn-brick w-100 mt-3">Send Request</button>
           <p class="slot-note text-center mt-2 mb-0">Sending a request is free. You pay the {{ rules.ADVANCE_PERCENT }}% advance only after we confirm the price.</p>
+          {% if not user.is_authenticated %}
+          <p class="slot-note text-center mt-1 mb-0">You will log in or register first. Your details are kept.</p>
+          {% endif %}
         </form>
-        {% else %}
-          <h5 class="mb-2">Log in to send a request</h5>
-          <p style="color:var(--ink-soft);">We need your name and phone number to call you about the event.</p>
-          <a href="{% url 'login' %}?next={% url 'plan_event' %}" class="btn-brick d-inline-block">Login</a>
-          <a href="{% url 'register' %}" class="btn-outline-ink d-inline-block ms-2">Register</a>
-        {% endif %}
       </div>
     </div>
 
@@ -67,7 +63,6 @@
 {% endblock %}
 
 {% block extra_js %}
-{% if form %}
 {{ package_data|json_script:"package-data" }}
 <script>
 // Only offer end times that are late enough for the chosen start time
@@ -107,5 +102,4 @@ packageSelect.addEventListener('change', updatePackage);
 guestsInput.addEventListener('input', updatePackage);
 updatePackage();
 </script>
-{% endif %}
 {% endblock %}

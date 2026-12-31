@@ -84,7 +84,7 @@ def dashboard_data(user):
             .exclude(order__status="cancelled")
             .values("menu_item__name")
             .annotate(sold=Sum("quantity"))
-            .order_by("-sold", "menu_item__name")[:5]
+            .order_by("-sold", "menu_item__name")
         )
 
     if user.has_perm("core.view_reservation"):

@@ -242,9 +242,10 @@ BOOKING_SLOTS = [           # (start, end), 24-hour clock
     ('20:00', '22:00'),
     ('22:00', '23:00'),
 ]
-PARTY_SIZES = [2, 4, 6, 8]  # the last one is shown as "8+"
+PARTY_SIZES = [2, 4, 6, 8]  # people per table booking
 MAX_BOOKINGS_PER_DAY = 2    # per customer
 ADMIN_ITEMS_PER_PAGE = 20   # rows per page in every admin list (/admin/)
+STAFF_ITEMS_PER_PAGE = 20   # cards per page in every list of the staff dashboard
 ARRIVAL_REPLY_MINUTES = 10  # no answer to "Are you here?" -> booking cancelled
 REMINDER_MINUTES_BEFORE = 60  # reminder email this long before a booking starts
 
@@ -254,7 +255,7 @@ CHATBOT_MAX_MESSAGES = 10    # questions one person can send ...
 CHATBOT_LIMIT_MINUTES = 1    # ... in this many minutes
 
 # ---- Special events ----
-EVENT_MIN_GUESTS = 8        # smaller groups book a normal table
+EVENT_MIN_GUESTS = 10       # smaller groups book a normal table
 EVENT_MAX_GUESTS = 300
 EVENT_NOTICE_DAYS = 3       # the kitchen needs time to prepare
 EVENT_MIN_HOURS = 2         # shortest event
@@ -275,7 +276,6 @@ ONLINE_FILES = {
     'vendor/bootstrap.min.css': 'https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css',
     'vendor/bootstrap.bundle.min.js': 'https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js',
     'img/home/hero.jpg': 'https://img.p.mapq.st/?q=75&url=https%3A%2F%2Fmedia-cdn.tripadvisor.com%2Fmedia%2Fphoto-o%2F1c%2Fa3%2F6c%2F4e%2Fstandard-cozy-seating.jpg&w=3840',
-    'img/home/kacchi.jpg': 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSElfTNKdFzp5Yo-TAatm32Mu8mwna9jlIOMMtqLFicuBWJYz6mjDaVTVc&s=10',
     'img/home/online-order.jpg': 'https://img.magnific.com/free-photo/people-taking-photos-food_23-2149303524.jpg?semt=ais_hybrid&w=740&q=80',
     'img/home/table-booking.jpg': 'https://plus.unsplash.com/premium_photo-1726768851067-0e8223af8c67?q=80&w=797&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=M3wxMjA3fDB8MHxwaG90by1wYWdlfHx8fGVufDB8fHx8fA%3D%3D',
     'img/home/special-events.jpg': 'https://plus.unsplash.com/premium_photo-1664474653221-8412b8dfca3e?q=80&w=869&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=M3wxMjA3fDB8MHxwaG90by1wYWdlfHx8fGVufDB8fHx8fA%3D%3D',
